@@ -305,6 +305,13 @@ stateDiagram-v2
   `24*scale`; CSD: franja equivalente de 40 px de alto). Tras permanencia
   (`hoverDelay`) abre en `PICKER_HOVER`. Solo este origen se cierra al salir
   del botón/popup.
+- **Input del selector:** el `PlasmaCore.Dialog` del picker debe recibir
+  clics (`outputOnly: false`). En `libplasma` Plasma/6.3, `outputOnly: true`
+  añade `Qt::WindowTransparentForInput` en Wayland (además de la forma de
+  input vacía en X11), por lo que el popup se dibuja pero los clics lo
+  atraviesan y `LayoutCard` no recibe `onClicked`. Los overlays auxiliares
+  (`previewOverlay`, `limitHintOverlay`) siguen siendo `QuickWindow.Window`
+  transparentes al input.
 - **Arrastre a banda superior:** solo para gestos de movimiento
   (`mode = move`), no para resize. Polling cada 16 ms al iniciar
   `interactiveMoveResizeStarted`. Banda superior centrada y acotada en ancho
@@ -973,7 +980,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   redimensionado `Super+Shift+flecha` con `planResize`, sesión de
   redimensionado con ratón y `LimitHint` como overlay `QuickWindow.Window`
   transparente al input integrado en el propio `main.qml`, no enfocable y
-  ajeno al FSM de UI).
+  ajeno al FSM de UI). El `PlasmaCore.Dialog` del selector usa
+  `outputOnly: false` para recibir clics en Wayland.
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
 - `scripts/native-arrows.sh` (con `takeover`, `restore`, `reset-script` y
@@ -1262,6 +1270,17 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   para §5.5/R18), y `reassertTick` limpia `tile`/`maximizeMode` en cada pasada
   de reafirmación (R13). La discordancia `TR ↔ BR` de §6.1 frente a §6.4 se
   anota como pendiente en §12 antes de implementar las transiciones.
+- **Input del selector en Wayland (corrección 2026-12-19):** sustituye el
+  uso de `outputOnly: true` en el `PlasmaCore.Dialog` del picker, heredado de
+  la suposición de que solo afectaba a X11. En Plasma 6.3 (`libplasma`
+  `Plasma/6.3`, `src/plasmaquick/dialog.cpp`), `type: OnScreenDisplay` con
+  `outputOnly: true` marca la ventana con `Qt::WindowTransparentForInput`: el
+  selector se veía, pero todos los clics lo atravesaban y el `MouseArea` de
+  `LayoutCard` nunca recibía `onClicked`. El flujo de banda superior seguía
+  funcionando porque sondea el cursor y aplica al soltar sin clics sobre el
+  overlay. El diálogo principal pasa a `outputOnly: false`; los overlays
+  auxiliares (`previewOverlay`, `limitHintOverlay`) conservan su
+  transparencia al input.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 

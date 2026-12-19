@@ -25,7 +25,10 @@ PlasmaCore.Dialog {
     location: PlasmaCore.Types.Desktop
     flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint
     hideOnWindowDeactivate: false
-    outputOnly: true
+    // Plasma 6.3 maps outputOnly=true to Qt::WindowTransparentForInput on
+    // Wayland: the picker would draw but every click would pass through to
+    // the window underneath. The selector must receive mouse clicks.
+    outputOnly: false
 
     // ------------------------------------------------------------------
     // Configuration (kwinrc, via KWin.readConfig)

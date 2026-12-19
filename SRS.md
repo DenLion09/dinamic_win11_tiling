@@ -417,7 +417,9 @@ y Snap Assist) es ortogonal al grafo directo:
   no, a `FLOATING`.
 - **Minimizado:** desde una zona o maximizado conserva la ranura/estado como
   reserva; al restaurar vuelve a su ranura si sigue libre y, si fue robada,
-  pasa a `FLOATING`. Al minimizar no ocupa hueco para Snap Assist.
+  pasa a `FLOATING`. Al minimizar no ocupa hueco para Snap Assist. La reserva
+  nunca deja la zona inutilizable para otras ventanas: no cuenta como ocupación
+  y cualquier snap que use esa ranura la desplaza (R8).
 
 ### 6.4 Intercambio de ventanas por defecto
 
@@ -601,10 +603,12 @@ registro.
   Cuando otra ventana ocupa una ranura que era `lastSlot` de alguien, ese
   `lastSlot` se invalida.
 - **R8. Minimizar.** La asignación se conserva como reserva
-  (`reservedMinimized`): no ocupa hueco para Snap Assist ni candidatos, pero sí
-  puede ser desplazada. Si otra ventana hace snap en su ranura, la reserva se
-  elimina (sigue minimizada). Al restaurar: si la reserva sigue, se reaplica la
-  geometría de la ranura; si fue robada, la ventana restaura a `FLOATING`.
+  (`reservedMinimized`): no ocupa hueco para Snap Assist ni candidatos, no
+  bloquea el uso de la ranura por otras ventanas y puede ser desplazada. Si otra
+  ventana hace snap en su ranura (o en una zona que la solape), la reserva se
+  elimina (la minimizada sigue minimizada y no recibe geometría). Al restaurar:
+  si la reserva sigue, se reaplica la geometría de la ranura; si fue robada, la
+  ventana restaura a `FLOATING`.
 - **R9. Cierre.** `windowRemoved` elimina la asignación al instante y libera la
   ranura. **No hay reflujo automático** de las demás ventanas ni se abre Snap
   Assist por cerrar una ventana. Si había overlays abiertos, el FSM de UI
@@ -853,6 +857,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   deshabilitar `win11-snap-overlay` sin borrar archivos; y se valida este SRS,
   desbloqueando la implementación de `contents/ui/main.qml`.
 
+- **Confirmaciones del 2026-12-19 (pregunta 1, reserva minimizada):** se
+  aclara que la reserva minimizada no inutiliza la ranura: no cuenta para
+  ocupación/Snap Assist y se elimina en cuanto otra ventana hace snap sobre
+  ella o sobre una zona que la solape, de modo que la minimizada restaura
+  después como `FLOATING`. Se mantiene la reserva de R8.
+
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
 ### Resueltas (2026-12-19)
@@ -870,9 +880,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### Pendientes
 
-1. Validar las transiciones añadidas `MAXIMIZED → FLOATING: restaurar`,
-   `MINIMIZED → FLOATING: restaurar`, el retorno de `FULLSCREEN` y la reserva
-   de ranura al minimizar desde zona/maximizado.
+1. **Aclarada (reserva minimizada):** la reserva no hace inutilizable la zona
+   para otras ventanas; como no cuenta como ocupación y es desplazable al
+   instante por cualquier snap que la solape (R8), se mantiene la reserva.
+   Siguen pendientes de confirmación explícita las transiciones
+   `MAXIMIZED → FLOATING: restaurar`, `MINIMIZED → FLOATING: restaurar` y el
+   retorno de `FULLSCREEN`.
 2. Validar el caso de destino subdividido en varias ventanas (p. ej. `RIGHT`
    ocupado por `TR` + `BR` al pedir el intercambio contra una ventana en
    `LEFT`): el SRS deja el fallback R4 (evict/rechazo) salvo dirección

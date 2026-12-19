@@ -4,9 +4,9 @@ Registro de requisitos y decisiones de diseño para un script de KWin que
 reproduce el tiling de Windows 11 (Snap Layouts, selector de zonas, Snap
 Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
-- **Estado:** diseño en validación. `contents/code/logic.js` está escrito y
-  testeado; `contents/ui/main.qml` aún no se implementa hasta validar este
-  documento.
+- **Estado:** diseño validado por el usuario el 2026-12-19 (preguntas 4, 5 y 6
+  resueltas). `contents/code/logic.js` está escrito y testeado y
+  `contents/ui/main.qml` queda desbloqueado para implementación.
 - **Fecha:** 2026-12-19
 - **Proyecto:** `dinamic-win11-tiling`
 - **Repositorio:** `~/trabajo/dinamic_win11_tiling`
@@ -37,9 +37,9 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 - Toolchain gestionada con **mise** (`mise.toml`, Node 26.14.0).
   Tareas: `mise run test`, `mise run install`, `mise run install-replace`,
   `mise run uninstall`.
-- Flujo gitflow: rama de trabajo `feature/win11-tiling`, sin commits en
-  `main`/`develop`. No hay remoto configurado ni `gh` autenticado, así que no
-  se puede publicar ni abrir Pull Request por ahora.
+- Flujo gitflow: remoto `origin` en GitHub (`DenLion09/dinamic_win11_tiling`) y
+  `gh` autenticado; ramas de trabajo `feature/*` desde `develop` y Pull
+  Request hacia `develop`, sin commits en `main`/`develop`.
 - APIs de KWin verificadas experimentalmente en este entorno:
   `window.frameGeometry` es escribible; `window.tile = null`;
   `window.setMaximize(false, false)`;
@@ -47,10 +47,10 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   `Workspace.clientArea(KWin.MaximizeArea, ...)`; invocación de atajos con
   `KGlobalAccel.invokeShortcut`.
 - Conflictos conocidos:
-  - `win11-snap-overlay` está activo y usa `Meta+Z`. Mientras ambos scripts
-    estén habilitados habrá conflicto de atajo. Opción propuesta (no
-    confirmada): bandera `--replace-old` en `scripts/install.sh` que
-    deshabilita el plugin antiguo sin borrar archivos.
+  - `win11-snap-overlay` usa `Meta+Z`. Mientras ambos scripts estén
+    habilitados habrá conflicto de atajo. Confirmado (pregunta 5):
+    `scripts/install.sh --replace-old` (tarea `mise run install-replace`)
+    deshabilita el plugin antiguo sin borrar sus archivos.
   - Existe un comportamiento observado en el overlay antiguo: abierto con
     `Meta+Z`, se cierra a los ~400 ms si el cursor no está sobre el botón o el
     popup. El FSM nuevo solo aplica `leaveElapsed` en `PICKER_HOVER`.
@@ -248,9 +248,11 @@ stateDiagram-v2
   para no pisar el tileo nativo de KWin en las esquinas. Fases: asomo y barra
   completa. Al soltar se aplica el snap aunque KWin haya maximizado o tileado
   en paralelo.
-- **Resize con ratón:** `Super+clic izquierdo` + arrastrar sobre una ventana
-  `ZONED` sigue el flujo de la sección 6.6: cierra picker/assist, ajusta foco
-  y adyacentes en tiempo real, no entra en `DRAG_*` y no dispara Snap Assist.
+- **Resize con ratón:** `Super` + clic y arrastrar (`mode = resize`; cubre el
+  botón configurado para redimensionar, por defecto clic derecho) sobre una
+  ventana `ZONED` sigue el flujo de la sección 6.6: cierra picker/assist, ajusta
+  foco y adyacentes en tiempo real, no entra en `DRAG_*` y no dispara Snap
+  Assist.
 - **Teclado del selector:** `Left`/`Right` cambian de layout; `Up`/`Down`/`Tab`
   cambian de zona (saltando no aptas); `1..7` eligen layout directamente;
   `Enter`/`Space` aplican; `Esc` cierra. Los atajos de teclas sueltas se
@@ -487,19 +489,24 @@ adyacentes.
   `unsnap` reemplazan/descartan el tamaño personalizado; un swap intercambia
   los `rect` efectivos entre las dos ventanas (sección 6.4).
 
-### 6.6 Redimensionado con ratón en tiling (`Super+clic izquierdo` + arrastrar)
+### 6.6 Redimensionado con ratón en tiling (`Super` + clic y arrastrar)
 
-Plasma/KWin permite redimensionar con `Super+clic izquierdo` y arrastrando el
-ratón. Ese gesto debe seguir funcionando cuando la ventana está acoplada y
-debe ajustar también a las ventanas adyacentes, igual que R16.
+Plasma/KWin permite redimensionar con `Super` + clic y arrastrando el ratón
+(en este entorno, sin `MouseBindings` personalizados en `kwinrc`, el valor por
+defecto de KWin es `Super+clic derecho` + arrastrar; `Super+clic izquierdo`
+queda para mover). El script no fija el botón: reacciona a cualquier gesto con
+`mode = resize`, por lo que cubre ambos botones si el usuario los configura.
+Ese gesto debe seguir funcionando cuando la ventana está acoplada y debe
+ajustar también a las ventanas adyacentes, igual que R16.
 
 - **Inicio:** `interactiveMoveResizeStarted` distingue si el gesto es
   movimiento o redimensionado (`mode = resize`). Solo en modo resize y con la
   ventana en estado `ZONED` se activa el redimensionado en tiling. En ventanas
   `FLOATING` se conserva el comportamiento nativo de KWin.
-- **Bordes:** el borde o esquina que KWin esté redimensionando define las
-  direcciones afectadas (izquierda/derecha/arriba/abajo; una esquina afecta dos
-  ejes a la vez).
+- **Punto de agarre:** KWin puede iniciar el resize desde cualquier punto de la
+  ventana, no se restringe a bordes/esquinas; el borde o esquina que KWin esté
+  redimensionando define las direcciones afectadas (izquierda/derecha/
+  arriba/abajo; una esquina afecta dos ejes a la vez).
 - **Snapshots y arrastre:** al iniciar se guarda una copia de los `rect`
   efectivos de las asignaciones del mismo monitor/escritorio. En cada
   actualización del arrastre se calcula el delta respecto al snapshot, se
@@ -655,14 +662,17 @@ registro.
   `rect` efectivo con `resized: true`; un nuevo snap canónico o un `unsnap`
   reemplazan o descartan ese tamaño personalizado, mientras que el swap
   intercambia los `rect` efectivos (R15).
-- **R17. Redimensionado con ratón en tiling.** `Super+clic izquierdo` +
-  arrastrar sobre una ventana `ZONED` (con `mouseResizeEnabled`) redimensiona
-  en tiempo real el foco y las ventanas adyacentes que tocan el borde o
-  esquina arrastrados, con las mismas reglas de límites que R16 pero usando el
+- **R17. Redimensionado con ratón en tiling.** `Super` + clic y arrastrar
+  (`mode = resize`; en el entorno de referencia el botón por defecto de KWin es
+  el derecho, y se cubre igualmente el izquierdo si está configurado para
+  redimensionar) sobre una ventana `ZONED` (con `mouseResizeEnabled`)
+  redimensiona en tiempo real el foco y las ventanas adyacentes que tocan el
+  borde o esquina arrastrados, desde cualquier punto de la ventana donde KWin
+  inicie el gesto, con las mismas reglas de límites que R16 pero usando el
   delta del puntero desde el snapshot inicial. Al soltar persiste `rect` con
   `resized: true`; cancelar restaura el snapshot; no entra en `DRAG_*` ni abre
-  Snap Assist. El detalle está en la sección 6.6. En ventanas `FLOATING`
-  se mantiene el comportamiento nativo de KWin.
+  Snap Assist. El detalle está en la sección 6.6. En ventanas `FLOATING` se
+  mantiene el comportamiento nativo de KWin.
 - **R18. Decisión tras acoplar.** Al dejar una ventana acoplada por primera
   vez a una zona (paso de `FLOATING`/`MAXIMIZED` a `ZONED`; nunca al
   maximizar, entrar en fullscreen o minimizar), tras el asentamiento: si es la
@@ -697,7 +707,7 @@ defecto:
 | `finderOnAlone` | `true` | Abrir buscador de Plasma (KRunner) al primer acople si la ventana es la única abierta del escritorio actual y mismo monitor (sección 5.5 / R18) |
 | `pickerColumns` | — | Columnas del selector |
 | `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); configurable |
-| `mouseResizeEnabled` | `true` | Integrar `Super+clic izquierdo` + arrastrar en el tiling (sección 6.6 / R17) |
+| `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17) |
 | `debugLog` | `false` | Log de depuración |
 
 Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
@@ -727,7 +737,7 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   arrastre del ratón y soportar dos ejes simultáneos (esquinas).
 - `planMouseResize(snapshot, focusedWindow, edges, delta, minFrame)` o reutilizar
   `planResize` con snapshot: calcula rects nuevos para foco y vecinos durante
-  `Super+clic izquierdo` + arrastrar (sección 6.6).
+  `Super` + clic y arrastrar en modo resize (sección 6.6).
 - `postSnapDecision(snappedWindow, windows, emptyZones, settings,
   isFirstSnap)` puro: devuelve `'finder'` (ventana única), `'gaps'` (hay más
   ventanas y huecos) o `'none'`, aplicando solo primer acople, ámbito de
@@ -752,7 +762,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 - `contents/ui/main.qml` (FSM de UI y servicios KWin).
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
-- `scripts/install.sh`, `scripts/uninstall.sh`.
+- `scripts/install.sh` (con `--replace-old` confirmado para deshabilitar
+  `win11-snap-overlay` sin borrar archivos), `scripts/uninstall.sh`.
 - `README.md`, `LICENSE`.
 
 ### 9.4 Referencias de implementación
@@ -778,10 +789,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 - Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
   sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
   ventanas ocurren por defecto con la misma tecla de transición y sin
-  modificador extra; `Super+Shift+flecha` y `Super+clic izquierdo` + arrastrar
-  redimensionan foco y adyacentes sin solapes y respetando mínimos;
-  `Super+clic izquierdo` sobre `ZONED` no abre picker/Snap Assist ni dispara
-  snap por banda superior; Snap Assist ocupa zonas vacías; al acoplar por
+  modificador extra; `Super+Shift+flecha` y `Super` + clic y arrastrar
+  (`mode = resize`) redimensionan foco y adyacentes sin solapes y respetando
+  mínimos; un gesto de resize sobre `ZONED` no abre picker/Snap Assist ni
+  dispara snap por banda superior; Snap Assist ocupa zonas vacías; al acoplar por
   primera vez a una zona (`FLOATING`/`MAXIMIZED` → `ZONED`), si la ventana es
   la única abierta en el escritorio actual y mismo monitor se abre KRunner y
   si hay más ventanas se abre el menú de huecos (con tarjetas si hay
@@ -812,10 +823,16 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   que sí exige modificador extra. Mueve el borde del foco y encoge/expande
   vecinos adyacentes de forma local, con `rect` efectivo y `resized: true`
   (sección 6.5 y R16); antes no existía modelo de redimensionado.
-- **Redimensionado con ratón en tiling:** añadido soporte de
-  `Super+clic izquierdo` + arrastrar de Plasma/KWin sobre ventanas `ZONED`
+- **Redimensionado con ratón en tiling:** añadido soporte de `Super` + clic y
+  arrastrar (`mode = resize`) de Plasma/KWin sobre ventanas `ZONED`
   (sección 6.6, R17), afectando foco y vecinos en tiempo real, sin entrar en
-  `DRAG_*`; en `FLOATING` se mantiene el comportamiento nativo.
+  `DRAG_*`; en `FLOATING` se mantiene el comportamiento nativo. La
+  confirmación de la pregunta 4 sustituye el botón fijo «clic izquierdo» por
+  la detección por `mode = resize`: en el entorno de referencia el valor por
+  defecto de KWin es `Super+clic derecho` + arrastrar (sin `MouseBindings`
+  personalizados), y `Super+clic izquierdo` se cubre si el usuario lo configura
+  para redimensionar; el gesto puede iniciarse desde cualquier punto de la
+  ventana.
 - **Decisión tras acoplar y menú de huecos:** antes `POST_SNAP` solo abría
   Snap Assist con `hay zonas vacías && candidatas`; ahora se evalúa la sección
   5.5: ventana única → buscador de Plasma (KRunner), varias ventanas → menú de
@@ -827,8 +844,31 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   huecos (`ASSIST`), el conteo abarca solo el escritorio actual y el mismo
   monitor, y la decisión se dispara únicamente en el primer acople
   (`FLOATING`/`MAXIMIZED` → `ZONED`).
+- **Confirmaciones del 2026-12-19 (preguntas 4, 5 y 6):** el gesto de resize
+  con ratón se detecta por `mode = resize`, cubre cualquier botón configurado
+  con `Super` (por defecto clic derecho en este entorno; clic izquierdo también
+  si se configura) y puede iniciarse desde cualquier punto de la ventana
+  (sustituye la redacción anterior centrada en «clic izquierdo» y
+  bordes/esquinas); se confirma `scripts/install.sh --replace-old` para
+  deshabilitar `win11-snap-overlay` sin borrar archivos; y se valida este SRS,
+  desbloqueando la implementación de `contents/ui/main.qml`.
 
-## 12. Preguntas abiertas / pendientes de confirmación
+## 12. Preguntas abiertas, resueltas y pendientes de confirmación
+
+### Resueltas (2026-12-19)
+
+4. **Resuelta (sí):** gesto de resize en Plasma/KWin confirmado; R17 se activa
+   con cualquier `mode = resize` (`Super+clic derecho` por defecto en este
+   entorno sin `MouseBindings` personalizados; `Super+clic izquierdo` si se
+   configura para redimensionar) y desde cualquier punto de la ventana.
+5. **Resuelta (sí):** se incluye `--replace-old` en `scripts/install.sh`
+   (tarea `mise run install-replace`) para deshabilitar `win11-snap-overlay`
+   sin borrar sus archivos.
+6. **Resuelta (sí):** SRS validado antes de implementar `main.qml`.
+7. **Resuelta:** remoto `origin` y `gh` autenticado configurados; pendiente
+   publicar cada rama y abrir su Pull Request hacia `develop`.
+
+### Pendientes
 
 1. Validar las transiciones añadidas `MAXIMIZED → FLOATING: restaurar`,
    `MINIMIZED → FLOATING: restaurar`, el retorno de `FULLSCREEN` y la reserva
@@ -841,12 +881,3 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
    la que crece el foco, el borde se desplaza en pasos de `resizeStep` y para
    devolver espacio se expande el vecino en sentido contrario; confirmar si se
    desea también un comando explícito de encoger o un paso distinto.
-4. Confirmar el gesto exacto de resize en Plasma/KWin de este entorno
-   (`Super+clic izquierdo` + arrastrar; si además está configurado
-   `Super+clic derecho`, R17 debe cubrir ambos) y si se redimensiona desde
-   cualquier punto de la ventana o solo desde bordes/esquinas.
-5. Confirmar si se desea `--replace-old` para deshabilitar el plugin antiguo
-   `win11-snap-overlay` durante la instalación (conflicto de `Meta+Z`).
-6. Validar este SRS antes de implementar `main.qml`.
-7. Añadir remoto/autenticación `gh` cuando exista para publicar la rama y abrir
-   Pull Request.

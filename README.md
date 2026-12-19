@@ -33,7 +33,8 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 
 ## Requisitos
 
-- KDE Plasma 6 con KWin 6.
+- KDE Plasma 6 con KWin 6 y `gdbus` (GLib) para liberar/restaurar los atajos
+  nativos en conflicto durante la instalación y desinstalación.
 - Sesión Wayland. El entorno de referencia del proyecto es Plasma 6.3.6 sobre
   Wayland, con una pantalla y panel inferior.
 
@@ -57,8 +58,9 @@ atenuadas y no se pueden elegir.
 
 ## Uso y atajos
 
-> Todos los atajos pueden ajustarse en la configuración de KWin (por ejemplo,
-> para resolver conflictos con los atajos nativos de KWin).
+> Todos los atajos del script pueden ajustarse en la configuración de KWin.
+> El instalador libera por defecto los atajos nativos de KWin que chocan con
+> `Super+flecha` y `Super+Shift+←/→` (ver Instalación).
 
 ### Abrir el selector de zonas
 
@@ -163,9 +165,10 @@ ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 Desde la raíz del repositorio, con [mise](https://mise.jdx.dev/):
 
 ```bash
-mise run install          # instala y habilita el script
-mise run install-replace  # además deshabilita win11-snap-overlay sin borrar sus archivos
-mise run uninstall        # deshabilita y elimina los archivos instalados
+mise run install              # instala y habilita el script
+mise run install-replace      # además deshabilita win11-snap-overlay sin borrar sus archivos
+mise run install-keep-native  # conserva los atajos nativos de KWin
+mise run uninstall            # deshabilita, restaura los atajos nativos y elimina archivos
 ```
 
 Los scripts copian el script en
@@ -175,14 +178,33 @@ habilitan la clave `Plugins/dinamic-win11-tilingEnabled` en
 configuración. Si KWin no carga el script en caliente, reinicia la sesión o
 ejecuta `systemctl --user restart plasma-kwin_wayland.service`.
 
+Por defecto, `install.sh` también libera seis atajos nativos de KWin que
+ocupan las mismas teclas que el script: `Window Quick Tile
+Left/Right/Top/Bottom` (`Meta+←/→/↑/↓`) y `Window to
+Previous/Next Screen` (`Meta+Shift+←/→`). Guarda sus valores previos en
+`${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`
+y `uninstall.sh` los restaura. Solo se tocan esas seis acciones; el tileo
+nativo por arrastre a bordes y los botones de maximizar/restaurar siguen
+igual. Para conservar los atajos nativos y reasignar los del script a mano:
+
+```bash
+mise run install-keep-native
+# equivalente a: bash scripts/install.sh --keep-native-arrows
+```
+
+En ese modo las acciones `Meta+←/→/↑/↓` y `Meta+Shift+←/→` del script
+quedan sin atajo hasta que las reasignes en la configuración de atajos de
+KDE.
+
 ## Limitaciones conocidas
 
 - No imita la agrupación visual de la barra de tareas de Windows 11.
 - Las asignaciones de zonas no se conservan si se recarga el script: las
   ventanas se quedan donde están, pero dejan de estar registradas.
-- Los atajos `Super` + flechas pueden coincidir con atajos nativos de KWin
-  (por ejemplo, Window Quick Tile); si hay conflicto, reasígnalos en la
-  configuración de atajos de KDE.
+- Los atajos `Super` + flechas y `Super+Shift` + `←/→` coinciden con atajos
+  nativos de KWin. `install.sh` los libera por defecto y `uninstall.sh` los
+  restaura; si usas `--keep-native-arrows`, reasígnalos en la configuración
+  de atajos de KDE.
 - La barra de acción global (ranuras no básicas) y las transiciones de
   pantalla completa quedan para una iteración posterior.
 - Si tienes instalado el script antiguo `win11-snap-overlay`, ambos usan

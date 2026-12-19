@@ -13,6 +13,10 @@ run = "bash scripts/install.sh"
 description = "Install, enable and disable the legacy win11-snap-overlay plugin"
 run = "bash scripts/install.sh --replace-old"
 
+[tasks.install-keep-native]
+description = "Install and enable while keeping the native KWin arrow shortcuts"
+run = "bash scripts/install.sh --keep-native-arrows"
+
 [tasks.uninstall]
 description = "Unload, disable and remove the KWin script"
 run = "bash scripts/uninstall.sh"

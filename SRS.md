@@ -45,7 +45,11 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - Toolchain gestionada con **mise** (`mise.toml`, Node 26.14.0).
   Tareas: `mise run test`, `mise run install`, `mise run install-replace`,
-  `mise run uninstall`.
+  `mise run install-keep-native`, `mise run uninstall`.
+- Dependencias de ejecución en el sistema del usuario: KWin 6 / Plasma 6,
+  `kwriteconfig6` (kde-cli-tools), `qdbus6` o `dbus-send` para pedir la
+  recarga de KWin y `gdbus` (GLib) para liberar/restaurar los atajos nativos
+  con `org.kde.kglobalaccel`.
 - Flujo gitflow: remoto `origin` en GitHub (`DenLion09/dinamic_win11_tiling`) y
   `gh` autenticado; ramas de trabajo `feature/*` desde `develop` y Pull
   Request hacia `develop`, sin commits en `main`/`develop`.
@@ -66,6 +70,23 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   - Existe un comportamiento observado en el overlay antiguo: abierto con
     `Meta+Z`, se cierra a los ~400 ms si el cursor no está sobre el botón o el
     popup. El FSM nuevo solo aplica `leaveElapsed` en `PICKER_HOVER`.
+  - Conflicto con atajos nativos de KWin (decisión 2026-12-19): las acciones
+    nativas `Window Quick Tile Left/Right/Top/Bottom` (`Meta+←/→/↑/↓`) y
+    `Window to Previous/Next Screen` (`Meta+Shift+←/→`) ocupan las mismas
+    secuencias que las transiciones `Super+flecha` (§6.1) y el resize
+    `Super+Shift+flecha` (§6.5). KGlobalAccel rechaza registrar dos veces la
+    misma secuencia: las acciones del script quedaban con clave vacía (`none`)
+    en `kglobalshortcutsrc` y el teclado seguía ejecutando el tileo nativo.
+    `scripts/install.sh` libera por defecto esas seis acciones nativas
+    mediante `KGlobalAccel.setForeignShortcutKeys` por D-Bus y guarda una
+    copia de sus atajos previos en
+    `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`;
+    `scripts/uninstall.sh` los restaura cuando el script ya está descargado.
+    `--keep-native-arrows` omite la toma de control (las direcciones en
+    conflicto quedan sin atajo del script hasta reasignarlas en Sistema).
+    `Super+Shift+↑/↓` no colisiona con atajos nativos. El tileo nativo por
+    arrastre a bordes/esquinas, los botones de maximizar/restaurar y los
+    métodos nativos de minimizar/fullscreen no se modifican.
 
 ## 3. Glosario
 
@@ -926,8 +947,19 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   ajeno al FSM de UI).
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
-- `scripts/install.sh` (con `--replace-old` para deshabilitar
-  `win11-snap-overlay` sin borrar archivos), `scripts/uninstall.sh`.
+- `scripts/native-arrows.sh` (con `takeover` y `restore`): libera o restaura
+  las seis acciones nativas de KWin en conflicto con `Super+flecha` y
+  `Super+Shift+flecha` usando `KGlobalAccel` por D-Bus (`gdbus`) y el respaldo
+  en `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`;
+  `restore` reintenta hasta que el script descargado libera las teclas y
+  conserva el respaldo si el atajo no se pudo recuperar.
+- `scripts/install.sh` descarga primero cualquier instancia previa del script
+  (deshabilitar + `reconfigure` + pausa breve) para que sus `ShortcutHandler`
+  suelten las teclas y la recarga final registre los atajos ya liberados;
+  toma de control de atajos nativos por defecto; `--keep-native-arrows` la
+  omite y restaura los nativos; `--replace-old` deshabilita
+  `win11-snap-overlay` sin borrar archivos. `scripts/uninstall.sh`
+  deshabilita, descarga, elimina y restaura los atajos nativos respaldados.
 - `README.md`, `LICENSE`.
 
 **Pendiente para cortes posteriores:**
@@ -968,10 +1000,14 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   otra ventana, geometría final exacta y apertura de KRunner mediante
   `DBusCall`. No hay suite automatizada de UI en el repositorio.
 - Pendiente de validación en vivo por el usuario (tras `mise run install` en
-  su sesión KWin): atajos `Super+flecha`/`Super+Shift+flecha`, posibles
-  conflictos con atajos nativos de KWin, resize con ratón y aviso visual de
-  límite. Pendientes para cortes posteriores: barra de acción global,
-  fullscreen y reglas R1–R18 restantes.
+  su sesión KWin): atajos `Super+flecha`/`Super+Shift+flecha` con las seis
+  acciones nativas liberadas por el instalador, resize con ratón y aviso
+  visual de límite. Pendientes para cortes posteriores: barra de acción
+  global, fullscreen y reglas R1–R18 restantes.
+- La resolución del conflicto de atajos nativos se valida con un servicio
+  D-Bus simulado de `KGlobalAccel` en una sesión aislada (`native-arrows.sh
+  takeover`/`restore`, incluyendo respaldo, conflictos y reintentos) y con el
+  flujo del instalador sin tocar la sesión KWin real.
 - Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
   sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
   ventanas (1-a-1 y por bloque 1 ↔ N) ocurren por defecto con la misma tecla de
@@ -1105,6 +1141,24 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     las ventanas y asignaciones del snapshot. Cierres de ventana, cambios de
     pantalla/escritorio o desactivar `mouseResizeEnabled` también restauran el
     snapshot.
+- **Conflictos de atajos nativos de KWin (2026-12-19):** se sustituye la
+  limitación anterior que dejaba el conflicto a la reasignación manual del
+  usuario. `scripts/install.sh` toma por defecto `Super+flecha` y
+  `Super+Shift+flecha`: libera con `KGlobalAccel.setForeignShortcutKeys` las
+  seis acciones nativas `Window Quick Tile Left/Right/Top/Bottom` y
+  `Window to Previous/Next Screen`, guarda sus atajos previos en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`
+  y `scripts/uninstall.sh` los restaura cuando el script ya está descargado.
+  `--keep-native-arrows` conserva los atajos nativos. El script mantiene sus
+  secuencias (§6.1/§6.5) y no altera el tileo nativo por ratón, botones ni los
+  métodos nativos de minimizar/fullscreen. Motivo: KGlobalAccel descarta la
+  secuencia duplicada y las acciones del script quedaban con `none`
+  (transiciones y resize `←`/`→` no llegaban a registrarse). Además se
+  corrige la descarga en caliente: los callbacks de señales de ventana
+  (`connectWindow`) comprueban `if (!root) return` para no lanzar
+  `TypeError ... of null` cuando el script se descarga con ventanas vivas, y
+  el instalador fuerza descarga/recarga para que los atajos se registren tras
+  liberar los nativos.
 - **Implementación del corte UI (2026-12-19):** el FSM de UI usa un único
   `uiState` y `dispatch(event, payload)`; KRunner se invoca con `DBusCall`
   (`org.kde.krunner` `/App` `org.kde.krunner.App` `display`); los defaults y
@@ -1150,6 +1204,13 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
    `TOP ↓ → BOTTOM`, `BOTTOM ↑ → TOP`) y documentando `FLOATING` por
    `Super+flecha`. El ejemplo canónico `TR ↔ BR` de §6.4 es la regla general
    de destino ocupado, no una excepción de swap.
+9. **Resuelta (2026-12-19) — conflicto con atajos nativos de KWin:** KGlobalAccel
+   no permite dos acciones con la misma secuencia y las transiciones
+   `Super+flecha` junto al resize `Super+Shift+←/→` quedaban sin registrar
+   frente a `Window Quick Tile ...` y `Window to Previous/Next Screen`. Se
+   resuelve en el instalador: toma de control por defecto con respaldo y
+   restauración al desinstalar, y `--keep-native-arrows` como alternativa sin
+   tocar los atajos nativos (§2, §9.3, §11).
 
 ### Pendientes
 

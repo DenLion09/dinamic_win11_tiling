@@ -485,6 +485,7 @@ PlasmaCore.Dialog {
         if (knownWindows.indexOf(window) >= 0) return
         knownWindows = knownWindows.concat([window])
         connectSignal(window, "interactiveMoveResizeStarted", function () {
+            if (!root) return
             if (window.move && window.resizeable) {
                 root.dispatch("moveStarted", { window: window })
             } else if (!window.move) {
@@ -492,20 +493,25 @@ PlasmaCore.Dialog {
             }
         })
         connectSignal(window, "interactiveMoveResizeStepped", function (geometry) {
+            if (!root) return
             if (root.resizeSession && root.resizeSession.window === window) {
                 root.dispatch("resizeTick", { window: window })
             }
         })
         connectSignal(window, "interactiveMoveResizeFinished", function () {
+            if (!root) return
             root.dispatch("moveFinished", { window: window })
         })
         connectSignal(window, "minimizedChanged", function () {
+            if (!root) return
             root.onWindowMinimizedChanged(window)
         })
         connectSignal(window, "maximizedAboutToChange", function (mode) {
+            if (!root) return
             root.onWindowSuspendedChanged(window, mode !== 0 || window.fullScreen)
         })
         connectSignal(window, "fullScreenChanged", function () {
+            if (!root) return
             root.onWindowSuspendedChanged(window, window.maximizeMode !== 0 || window.fullScreen)
         })
     }

@@ -5,15 +5,17 @@ reproduce el tiling de Windows 11 (Snap Layouts, selector de zonas, Snap
 Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
-  implementado: lógica pura en `contents/code/logic.js` (24 tests en verde),
-  overlay de UI en `contents/ui/main.qml` (picker `Meta+Z`, hover sobre
+  implementado (v0.2.0): lógica pura en `contents/code/logic.js` (36 tests en
+  verde), overlay de UI en `contents/ui/main.qml` (picker `Meta+Z`, hover sobre
   maximizar, arrastre a banda superior, aplicación de snap con `planSnap`,
-  Snap Assist/menú de huecos y decisión KRunner), componentes
-  `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y scripts de
-  instalación. Quedan diferidos a otra iteración el FSM de ventana con
-  transiciones/swap (§6.1/§6.4), fullscreen, redimensionado con teclado y
-  ratón (§6.5/§6.6, R16/R17), la señalización `LimitHint` y el ciclo completo
-  R7–R11. Ver §9 y §10.
+  Snap Assist/menú de huecos y decisión KRunner), transiciones de ventana
+  `Super+flecha` con swap por defecto y bloque 1 ↔ N (§6.1/§6.4/R15),
+  redimensionado con teclado `Super+Shift+flecha` (§6.5/R16), redimensionado
+  con ratón en tiling (§6.6/R17) y aviso visual de límite `LimitHint`
+  integrado en `main.qml`, componentes `LayoutCard.qml`/`AssistCard.qml`,
+  configuración, metadata y scripts de instalación. Quedan diferidos a otra
+  iteración la barra de acción global (§6.2), las transiciones de fullscreen
+  y el ciclo completo R7–R11 fuera del alcance implementado. Ver §9 y §10.
 - **Fecha:** 2026-12-19
 - **Proyecto:** `dinamic-win11-tiling`
 - **Repositorio:** `~/trabajo/dinamic_win11_tiling`
@@ -604,13 +606,22 @@ ajustar también a las ventanas adyacentes, igual que R16.
 - **Punto de agarre:** KWin puede iniciar el resize desde cualquier punto de la
   ventana, no se restringe a bordes/esquinas; el borde o esquina que KWin esté
   redimensionando define las direcciones afectadas (izquierda/derecha/
-  arriba/abajo; una esquina afecta dos ejes a la vez).
+  arriba/abajo; una esquina afecta dos ejes a la vez). El script deduce esas
+  direcciones con `mouseResizeEdges(rect, pos)` replicando la gravedad de
+  `MouseResize` de KWin sobre el `frameGeometry` inicial (tercios horizontales
+  en las bandas superior/inferior y mitades en la banda central; tercios
+  verticales para arriba/abajo) y las convierte en deltas con
+  `mouseResizeDeltas(edges, dx, dy)`. Las direcciones quedan fijas durante el
+  gesto.
 - **Snapshots y arrastre:** al iniciar se guarda una copia de los `rect`
   efectivos de las asignaciones del mismo monitor/escritorio. En cada
-  actualización del arrastre se calcula el delta respecto al snapshot, se
-  recorta a los límites (área útil, `minFrame`, `snapGap`, sin solapes) y se
-  aplica en tiempo real al foco y a las ventanas adyacentes que tocan el borde
-  arrastrado, con la misma regla de la sección 6.5.
+  actualización del arrastre (señal `interactiveMoveResizeStepped` y sondeo del
+  cursor cada 16 ms, por si KWin deja de emitir pasos al topar con su propio
+  límite) se calcula el delta respecto al snapshot, se recorta a los límites
+  (área útil, `minFrame`, `snapGap`, sin solapes) y se aplica en tiempo real al
+  foco y a las ventanas adyacentes que tocan el borde arrastrado, con la misma
+  regla de la sección 6.5. Las asignaciones vivas reflejan el preview para que
+  el aviso de límite y el resto de la UI vean la geometría actual.
 - **Vecinos múltiples:** si el borde tocado coincide con varias ventanas (por
   ejemplo `LEFT` contra `TR` y `BR`), todas reciben el mismo delta y el
   recorte se hace al mínimo común para que el borde siga recto.
@@ -623,7 +634,13 @@ ajustar también a las ventanas adyacentes, igual que R16.
   (`interactiveMoveResizeFinished`) se aplica una última reafirmación (R13).
 - **Commit:** al soltar se persisten los nuevos `rect` con `resized: true` en
   todas las ventanas afectadas. Si no hubo desplazamiento o el máximo recortado
-  es 0, no hay cambios. Cancelar con `Esc` restaura el snapshot inicial.
+  es 0, no hay cambios. Cancelar con `Esc` restaura el snapshot inicial: al
+  recibir `interactiveMoveResizeFinished` se compara la geometría actual del
+  foco con la inicial y con la última planificada; si KWin restauró la inicial
+  tras haberse movido, se restauran todas las ventanas del snapshot y sus
+  asignaciones. Si el gesto se interrumpe por cierre de ventana, cambio de
+  pantalla/escritorio o desactivación de `mouseResizeEnabled`, también se
+  restaura el snapshot.
 - **Interacción con el FSM de UI:** un gesto de redimensionado **no** es un
   arrastre a banda superior y no entra en `DRAG_*`; si había picker/assist
   abierto se cierra a `IDLE`. Al soltar no se dispara Snap Assist.
@@ -815,16 +832,15 @@ defecto:
 | `snapAssist` | `true` | Mostrar menú de huecos (Snap Assist) tras acoplar |
 | `finderOnAlone` | `true` | Abrir buscador de Plasma (KRunner) al primer acople si la ventana es la única abierta del escritorio actual y mismo monitor (sección 5.5 / R18) |
 | `pickerColumns` | `4` | Columnas del selector; rango 1–7 |
-| `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50; el resize está diferido en este corte |
-| `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17); diferido en este corte |
+| `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50 |
+| `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17) |
 | `debugLog` | `false` | Log de depuración |
 
 Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
 `clampNumber` dentro de rangos válidos. Estos defaults y rangos son los que
 usan `contents/config/main.xml`, `contents/ui/config.ui` y `main.qml`.
 `Super+flecha` ejecuta transición/swap y `Super+Shift+flecha` ejecuta
-redimensionado (R16) según el diseño; ambos flujos quedan diferidos al
-siguiente corte de implementación.
+redimensionado (R16); ambos flujos están implementados en `main.qml`.
 
 ## 9. Arquitectura prevista
 
@@ -886,9 +902,15 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     - `requested` / `applied` por borde;
     - `limited: bool` y `reasons: [{edge, reason: 'screen'|'minFrame'|'gap',
       windows: []}]` con el borde limitante y las ventanas implicadas.
+  - `mouseResizeEdges(rect, pos)` deduce los bordes/esquinas del gesto de
+    ratón replicando la gravedad de `MouseResize` de KWin (tercios en las
+    bandas superior/inferior, mitades en la banda central), y
+    `mouseResizeDeltas(edges, dx, dy)` convierte el desplazamiento del cursor
+    en `deltas` con signo para `planResize` (`left`/`up` invierten el signo del
+    cursor; `right`/`down` lo conservan).
   - El redimensionado con ratón reutiliza `planResize` con un snapshot de los
-    rects efectivos al iniciar el gesto (§6.6); no requiere una función pura
-    adicional.
+    rects efectivos al iniciar el gesto (§6.6); `main.qml` aplica el preview en
+    cada paso y persiste o restaura el snapshot al soltar.
 
 ### 9.3 Componentes
 
@@ -897,19 +919,20 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 - `contents/ui/main.qml` (FSM de UI con `uiState`/`dispatch`, picker
   `Meta+Z`, hover sobre maximizar, arrastre a banda superior, aplicación de
   snap con `planSnap`, Snap Assist/menú de huecos, decisión KRunner, config y
-  conexiones KWin).
+  conexiones KWin; transiciones `Super+flecha` con `planTransition`,
+  redimensionado `Super+Shift+flecha` con `planResize`, sesión de
+  redimensionado con ratón y `LimitHint` como overlay `QuickWindow.Window`
+  transparente al input integrado en el propio `main.qml`, no enfocable y
+  ajeno al FSM de UI).
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
 - `scripts/install.sh` (con `--replace-old` para deshabilitar
   `win11-snap-overlay` sin borrar archivos), `scripts/uninstall.sh`.
 - `README.md`, `LICENSE`.
 
-**Pendiente (diferido al siguiente corte):**
+**Pendiente para cortes posteriores:**
 
-- `contents/ui/LimitHint.qml` (o integrado en `main.qml`): resaltado rojo del
-  borde limitante y mensaje transitorio de límite (sección 6.5), junto con la
-  integración de las transiciones/atajos de ventana y del redimensionado con
-  teclado/ratón (secciones 6.1, 6.4, 6.5 y 6.6).
+- Barra de acción global (sección 6.2) y transiciones de fullscreen.
 
 ### 9.4 Referencias de implementación
 
@@ -923,16 +946,20 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 24 tests en `tests/logic.test.mjs`, todos pasan con
+- Estado actual: 36 tests en `tests/logic.test.mjs`, todos pasan con
   `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
   ciclado de zonas, ocupación/Snap Assist, coerción de config, catálogo de
   ranuras canónicas y solapes, `planSnap` (libre, no-op, rechazo por mínimo,
   swap 1-a-1 con y sin rect redimensionado, evict, reservas minimizadas
-  desplazadas, swap de bloque 1 ↔ N y fallback), y `postSnapDecision`
+  desplazadas, swap de bloque 1 ↔ N y fallback), `postSnapDecision`
   (KRunner en ventana única, menú de huecos con/sin candidatas y primer
-  acople).
+  acople), `slotState`/`layoutZoneForSlot`/`planTransition` (tabla direccional
+  completa, swap por defecto `TR ↔ BR`, block swap y evict desde `MAXIMIZED`),
+  `assignmentRect`/`planResize` (expansión libre, límites de pantalla, cadena
+  de vecinos, `minFrame`, `snapGap`, encogido, esquinas de dos ejes, ámbitos) y
+  `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre).
 - Validado en sesión virtual KWin 6.3.6 (Wayland, pantalla virtual
   1280×720): carga del script, picker `Meta+Z` con selección de layout/zona y
   `Return`/`Escape`, apertura/cierre de picker por hover, arrastre a banda
@@ -940,9 +967,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   tarjetas, colocación por tarjeta/dígito, cierre por `Escape` y al abrirse
   otra ventana, geometría final exacta y apertura de KRunner mediante
   `DBusCall`. No hay suite automatizada de UI en el repositorio.
-- Pendiente: tests de transiciones del FSM de ventana (6.1) y discrepancia
-  `TR ↔ BR` (§12), swaps (6.4), redimensionado por teclado y ratón (6.5 y
-  6.6), barra de acción global y reglas R1–R18 restantes.
+- Pendiente de validación en vivo por el usuario (tras `mise run install` en
+  su sesión KWin): atajos `Super+flecha`/`Super+Shift+flecha`, posibles
+  conflictos con atajos nativos de KWin, resize con ratón y aviso visual de
+  límite. Pendientes para cortes posteriores: barra de acción global,
+  fullscreen y reglas R1–R18 restantes.
 - Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
   sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
   ventanas (1-a-1 y por bloque 1 ↔ N) ocurren por defecto con la misma tecla de
@@ -1048,6 +1077,34 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `FLOATING`; en `MAXIMIZED` con asignación suspendida se retira la asignación
   y se restaura `restoreRect`.
 
+- **Implementación de transiciones, resize y `LimitHint` (2026-12-19):**
+  - `planTransition` delega el destino de ranura en `planSnap`, de modo que el
+    swap 1-a-1, el swap de bloque y el fallback R4 son la regla general para
+    todo destino ocupado; `MAXIMIZED ↓` y ranuras no básicas ↓ devuelven
+    `unsnap` (en `MAXIMIZED` con asignación suspendida se retira y se restaura
+    `restoreRect`).
+  - `LimitHint` se integra como `QuickWindow.Window` transparente al input en
+    `main.qml` (no se crea un `LimitHint.qml` separado): resaltado rojo de
+    3 px sobre el borde recortado del foco y, si el tope es `minFrame` de una
+    o varias vecinas, también sobre el borde opuesto de esas vecinas; etiqueta
+    breve con el primer motivo («Límite de pantalla», «Tamaño mínimo» o
+    «Separación mínima»), visible ~600 ms y reiniciable con cada paso
+    recortado. No altera `uiState` ni entra en el registro de ventanas.
+  - El resize con teclado usa `planResize` con un delta de `resizeStep` % del
+    área útil en la dimensión de la flecha (mínimo 1 px) y persiste foco y
+    vecinos con `resized: true` y escrituras `writeSnapGeometry`.
+  - El resize con ratón deduce los bordes arrastrados replicando la gravedad
+    `MouseResize` de KWin (`mouseResizeEdges`) y los deltas con signo
+    (`mouseResizeDeltas`); mantiene un snapshot de los `rect` efectivos al
+    iniciar el gesto, actualiza foco y vecinos en tiempo real con
+    `interactiveMoveResizeStepped` y sondeo de 16 ms, refleja el preview en las
+    asignaciones vivas, muestra `LimitHint` mientras haya recorte y al soltar
+    persiste los `rect` finales con reafirmación R13. El `Esc` de KWin restaura
+    la geometría inicial del foco antes de `interactiveMoveResizeFinished`; si
+    se detecta esa restauración tras haber habido cambios, se restauran todas
+    las ventanas y asignaciones del snapshot. Cierres de ventana, cambios de
+    pantalla/escritorio o desactivar `mouseResizeEnabled` también restauran el
+    snapshot.
 - **Implementación del corte UI (2026-12-19):** el FSM de UI usa un único
   `uiState` y `dispatch(event, payload)`; KRunner se invoca con `DBusCall`
   (`org.kde.krunner` `/App` `org.kde.krunner.App` `display`); los defaults y

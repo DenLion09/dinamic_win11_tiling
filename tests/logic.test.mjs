@@ -18,7 +18,7 @@ const exported = [
     "postSnapDecision", "normalizeSlot", "assignmentOf", "minFrameOf",
     "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
     "slotState", "layoutZoneForSlot", "planTransition",
-    "assignmentRect", "planResize",
+    "assignmentRect", "planResize", "mouseResizeEdges", "mouseResizeDeltas",
     "clampNumber", "boolValue"
 ];
 
@@ -792,6 +792,61 @@ test("planResize supports corner drags (two axes) and ignores suspended or other
     assert.equal(blocked.applied.right, 0);
     assert.deepEqual(blocked.rects, []);
     assert.deepEqual(blocked.reasons, [{ edge: "right", reason: "minFrame", windows: [X] }]);
+});
+
+test("mouseResizeEdges mirrors KWin gravity thirds/halves and mouseResizeDeltas maps signs", () => {
+    const r = { x: 100, y: 50, width: 900, height: 600 };
+    // Top band (y < 1/3): thirds horizontally.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 200, y: 100 }), ["left", "up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 500, y: 100 }), ["up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 800, y: 100 }), ["right", "up"]);
+    // Bottom band (y >= 2/3): thirds horizontally.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 200, y: 600 }), ["left", "down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 500, y: 600 }), ["down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 800, y: 600 }), ["right", "down"]);
+    // Middle band: halves horizontally.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 300, y: 350 }), ["left"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 700, y: 350 }), ["right"]);
+    // Boundaries: w/3 is not left, 2w/3 is right, w/2 in the middle band
+    // is right, and h/3 is still the middle band.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 400, y: 100 }), ["up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 700, y: 100 }), ["right", "up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 550, y: 350 }), ["right"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 400, y: 250 }), ["left"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 700, y: 450 }), ["right", "down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 100, y: 50 }), ["left", "up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 999, y: 649 }), ["right", "down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(null, { x: 0, y: 0 }), []);
+    assert.deepEqual(Logic.mouseResizeEdges({ x: 0, y: 0, width: 0, height: 10 }, { x: 0, y: 0 }), []);
+
+    // Pointer deltas: moving right grows right or shrinks left.
+    assert.deepEqual(Logic.mouseResizeDeltas(["right"], 40, 10), { left: 0, right: 40, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["left"], 40, 10), { left: -40, right: 0, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["left"], -40, 0), { left: 40, right: 0, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["up"], 0, -30), { left: 0, right: 0, up: 30, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["down"], 0, 30), { left: 0, right: 0, up: 0, down: 30 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["right", "up"], 25, -15),
+        { left: 0, right: 25, up: 15, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas([], 10, 10), { left: 0, right: 0, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(null, 10, 10), { left: 0, right: 0, up: 0, down: 0 });
+
+    // End-to-end: dragging the bottom-right quadrant right/down grows the
+    // focus and shrinks only the neighbours that touch those edges.
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const list = [assignment(W, "Lhalf"), assignment(X, "TR")];
+    const edges = Logic.mouseResizeEdges(Logic.assignmentRect(list[0], a, 0),
+        { x: 800, y: 900 });
+    assert.deepEqual(edges, ["right", "down"]);
+    const deltas = Logic.mouseResizeDeltas(edges, 100, 50);
+    const plan = Logic.planResize(list, W, deltas, null, a, 0);
+    assert.equal(plan.type, "resize");
+    assert.equal(plan.limited, true);
+    assert.deepEqual(plan.reasons, [{ edge: "down", reason: "screen", windows: [] }]);
+    assert.deepEqual(plan.rects.map((e) => [e.window.name, e.rect]), [
+        ["W", { x: 0, y: 0, width: 1060, height: 1080 }],
+        ["X", { x: 1060, y: 0, width: 860, height: 540 }]
+    ]);
 });
 
 test("clampNumber and boolValue coerce config values safely", () => {

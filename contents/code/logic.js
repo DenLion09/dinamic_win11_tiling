@@ -726,6 +726,63 @@ function overlap1D(a0, aLen, b0, bLen) {
     return Math.min(a0 + aLen, b0 + bLen) - Math.max(a0, b0);
 }
 
+// Mouse-resize edges inferred from the gesture start point inside `rect`:
+// mirrors KWin's MouseResize gravity (left/right bands at thirds on the top
+// and bottom bands, halves in the middle band). Returns the subset of
+// ["left", "right", "up", "down"] being dragged, combining two on corners.
+function mouseResizeEdges(rect, pos) {
+    if (!rect || !pos || !(rect.width > 0) || !(rect.height > 0)) {
+        return [];
+    }
+    var x = pos.x - rect.x;
+    var y = pos.y - rect.y;
+    var w = rect.width;
+    var h = rect.height;
+    var left = x < w / 3;
+    var right = x >= 2 * w / 3;
+    var top = y < h / 3;
+    var bottom = y >= 2 * h / 3;
+    if (top) {
+        if (left) {
+            return ["left", "up"];
+        }
+        if (right) {
+            return ["right", "up"];
+        }
+        return ["up"];
+    }
+    if (bottom) {
+        if (left) {
+            return ["left", "down"];
+        }
+        if (right) {
+            return ["right", "down"];
+        }
+        return ["down"];
+    }
+    return x < w / 2 ? ["left"] : ["right"];
+}
+
+// Signed pointer delta -> planResize deltas for the dragged edges. Positive
+// planResize deltas always mean the focus grows through that edge, so the
+// left/up edges invert the pointer delta and right/down keep its sign.
+function mouseResizeDeltas(edges, dx, dy) {
+    var out = { left: 0, right: 0, up: 0, down: 0 };
+    var list = edges || [];
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] === "left") {
+            out.left = -dx;
+        } else if (list[i] === "right") {
+            out.right = dx;
+        } else if (list[i] === "up") {
+            out.up = -dy;
+        } else if (list[i] === "down") {
+            out.down = dy;
+        }
+    }
+    return out;
+}
+
 // Plan a resize of `focusedWindow` and its adjacent windows (sections 6.5 /
 // 6.6, R16 / R17). `deltas` is {left?, right?, up?, down?} in pixels, signed:
 // positive values grow the focus through that edge, negative values shrink it

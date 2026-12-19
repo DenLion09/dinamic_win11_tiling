@@ -141,6 +141,7 @@ PlasmaCore.Dialog {
 
     // Window registry and pending geometry passes.
     property var knownWindows: []
+    property var signalBindings: []
     property var pendingWrites: []
     property var assignments: []
 
@@ -211,11 +212,36 @@ PlasmaCore.Dialog {
         try {
             if (obj && obj[name] && obj[name].connect) {
                 obj[name].connect(handler)
+                signalBindings = signalBindings.concat([{ obj: obj, name: name, handler: handler }])
                 return true
             }
         } catch (e) {
         }
         return false
+    }
+
+    function disconnectSignal(binding) {
+        try {
+            if (binding && binding.obj && binding.obj[binding.name]
+                    && binding.obj[binding.name].disconnect) {
+                binding.obj[binding.name].disconnect(binding.handler)
+            }
+        } catch (e) {
+        }
+    }
+
+    function disconnectWindow(window) {
+        if (!window || signalBindings.length === 0) return
+        var keep = []
+        for (var i = 0; i < signalBindings.length; i++) {
+            var b = signalBindings[i]
+            if (b.obj === window) {
+                disconnectSignal(b)
+            } else {
+                keep.push(b)
+            }
+        }
+        signalBindings = keep
     }
 
     function plainRect(r) {
@@ -1158,6 +1184,7 @@ PlasmaCore.Dialog {
     // ------------------------------------------------------------------
     function onWindowRemoved(window) {
         if (resizeActive) cancelResizeSession(window)
+        disconnectWindow(window)
         knownWindows = knownWindows.filter(function (w) { return w !== window })
         removeAssignment(window)
         if (dragWindow === window) {
@@ -1796,6 +1823,15 @@ PlasmaCore.Dialog {
         } catch (e) {
         }
         console.info("[dinamic-win11-tiling] loaded, screens=" + Workspace.screens.length)
+    }
+
+    Component.onDestruction: {
+        for (var i = 0; i < signalBindings.length; i++) {
+            disconnectSignal(signalBindings[i])
+        }
+        signalBindings = []
+        knownWindows = []
+        pendingWrites = []
     }
 
     // ------------------------------------------------------------------

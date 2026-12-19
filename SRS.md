@@ -48,8 +48,11 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   `mise run install-keep-native`, `mise run uninstall`.
 - Dependencias de ejecución en el sistema del usuario: KWin 6 / Plasma 6,
   `kwriteconfig6` (kde-cli-tools), `qdbus6` o `dbus-send` para pedir la
-  recarga de KWin y `gdbus` (GLib) para liberar/restaurar los atajos nativos
-  con `org.kde.kglobalaccel`.
+  recarga de KWin, `gdbus` (GLib) para liberar/restaurar los atajos nativos,
+  limpiar las acciones propias del script y descargarlo con
+  `org.kde.kwin.Scripting`, y `systemctl --user` (systemd de usuario) para el
+  vigilante de restauración; si systemd de usuario no está disponible, se
+  avisa y la restauración queda en `mise run uninstall`.
 - Flujo gitflow: remoto `origin` en GitHub (`DenLion09/dinamic_win11_tiling`) y
   `gh` autenticado; ramas de trabajo `feature/*` desde `develop` y Pull
   Request hacia `develop`, sin commits en `main`/`develop`.
@@ -87,6 +90,32 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
     `Super+Shift+↑/↓` no colisiona con atajos nativos. El tileo nativo por
     arrastre a bordes/esquinas, los botones de maximizar/restaurar y los
     métodos nativos de minimizar/fullscreen no se modifican.
+  - Registro de atajos propios del script (corrección 2026-12-19): KGlobalAccel
+    con `Autoloading` ignora la secuencia declarada por `ShortcutHandler` si
+    ya existe una entrada persistida no *fresh* (`kglobalshortcutsrc`), por lo
+    que un estado previo `none` dejaba permanentemente sin atajo a
+    `Move window ←/↑/→/↓`, `Resize window ←/→`, `Show snap layouts` y las
+    teclas transitorias de picker/Assist. `scripts/native-arrows.sh
+    reset-script` da de baja esas acciones en `org.kde.kglobalaccel`
+    (`unregister`) antes de recargar el script, y `install.sh`/`uninstall.sh`
+    fuerzan `unloadScript` por D-Bus (`/Scripting`) esperando a que
+    `isScriptLoaded` pase a falso. Así las acciones se registran de nuevo
+    *fresh* con su secuencia declarada. `install.sh` repite esta limpieza en
+    cada instalación (los atajos del script son fijos, no configurables desde
+    el script).
+  - Restauración al eliminar o desactivar fuera de `uninstall.sh`
+    (corrección 2026-12-19): la eliminación desde Ajustes de KDE
+    (`KPackage`/KCM) o el borrado directo de archivos no descarga el script
+    ya cargado ni ejecuta `uninstall.sh`, dejando los atajos nativos liberados
+    y `kwinrc` con `Enabled=true` huérfano. `scripts/restore-watch.sh` instala
+    una unidad de usuario de systemd `dinamic-win11-tiling-restore.path` +
+    `.service` que vigila el directorio de scripts de KWin y `kwinrc`; al
+    desaparecer el complemento o quedar `dinamic-win11-tilingEnabled=false`
+    ejecuta `native-arrows.sh auto-restore` (descarga forzada, limpieza de
+    acciones del script, restauración de atajos nativos y, si faltan los
+    archivos, `Enabled=false`). Si el gestor de usuario de systemd no está
+    disponible se emite un aviso y queda `mise run uninstall` como vía de
+    restauración explícita.
 
 ## 3. Glosario
 
@@ -947,19 +976,46 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   ajeno al FSM de UI).
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
-- `scripts/native-arrows.sh` (con `takeover` y `restore`): libera o restaura
-  las seis acciones nativas de KWin en conflicto con `Super+flecha` y
-  `Super+Shift+flecha` usando `KGlobalAccel` por D-Bus (`gdbus`) y el respaldo
-  en `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`;
-  `restore` reintenta hasta que el script descargado libera las teclas y
-  conserva el respaldo si el atajo no se pudo recuperar.
-- `scripts/install.sh` descarga primero cualquier instancia previa del script
-  (deshabilitar + `reconfigure` + pausa breve) para que sus `ShortcutHandler`
-  suelten las teclas y la recarga final registre los atajos ya liberados;
-  toma de control de atajos nativos por defecto; `--keep-native-arrows` la
-  omite y restaura los nativos; `--replace-old` deshabilita
-  `win11-snap-overlay` sin borrar archivos. `scripts/uninstall.sh`
-  deshabilita, descarga, elimina y restaura los atajos nativos respaldados.
+- `scripts/native-arrows.sh` (con `takeover`, `restore`, `reset-script` y
+  `auto-restore`): libera o restaura las seis acciones nativas de KWin en
+  conflicto con `Super+flecha` y `Super+Shift+flecha` usando `KGlobalAccel`
+  por D-Bus (`gdbus`) y el respaldo en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`;
+  `reset-script` da de baja todas las acciones `Dinamic Win11 Tiling:*` del
+  componente `kwin` (manifiesto propio, claves de `kglobalshortcutsrc` y
+  `allActionsForComponent`) para que se registren *fresh* con su secuencia
+  declarada y no hereden `none` persistidos por `Autoloading`; `restore`
+  reintenta hasta que el script descargado libera las teclas y conserva el
+  respaldo si el atajo no se pudo recuperar; `auto-restore` comprueba tras una
+  pausa breve si faltan los archivos del script o `dinamic-win11-tilingEnabled`
+  es `false`, descarga el script con `unloadScript`, llama a `reset-script` y
+  restaura los nativos (y deja `Enabled=false` si faltan los archivos).
+- `scripts/restore-watch.sh` (con `install` y `remove`): copia
+  `native-arrows.sh` a `${XDG_DATA_HOME:-$HOME/.local/share}/dinamic-win11-tiling/`
+  e instala/retira las unidades de usuario
+  `dinamic-win11-tiling-restore.path` + `.service` en
+  `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`; la unidad `.path` vigila
+  el directorio `kwin/scripts` y `kwinrc`, y el servicio ejecuta
+  `native-arrows.sh auto-restore`. Si `systemctl --user` falla se avisa sin
+  abortar la instalación.
+- `scripts/install.sh` deshabilita primero cualquier instancia previa del
+  script (`kwriteconfig6` + `reconfigure`), fuerza su descarga con
+  `org.kde.kwin.Scripting.unloadScript` y espera a `isScriptLoaded=false`;
+  después llama a `reset-script`, copia los archivos, toma o conserva los
+  atajos nativos, vuelve a habilitar con `reconfigure` e instala el vigilante
+  de `restore-watch.sh`. `--keep-native-arrows` omite la toma de control y
+  `--replace-old` deshabilita `win11-snap-overlay` sin borrar archivos.
+  Al iniciar una reinstalación retira antes el vigilante para evitar carreras.
+  `scripts/uninstall.sh` retira primero el vigilante, deshabilita y descarga el
+  script, ejecuta `reset-script`, elimina los archivos, restaura los atajos
+  nativos y borra el ayudante copiado. Si el complemento se reactiva desde
+  Ajustes tras una desactivación, hay que repetir `mise run install` para
+  volver a liberar los atajos nativos.
+- `contents/ui/main.qml` registra cada conexión de señal de ventana en
+  `signalBindings` (`connectSignal`), las desconecta al retirar una ventana
+  (`disconnectWindow`) y en `Component.onDestruction`, y conserva los guards
+  `if (!root) return` como defensa adicional; así una recarga/descarga no deja
+  callbacks de señales de ventanas apuntando a un `root` destruido.
 - `README.md`, `LICENSE`.
 
 **Pendiente para cortes posteriores:**
@@ -1006,8 +1062,16 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   global, fullscreen y reglas R1–R18 restantes.
 - La resolución del conflicto de atajos nativos se valida con un servicio
   D-Bus simulado de `KGlobalAccel` en una sesión aislada (`native-arrows.sh
-  takeover`/`restore`, incluyendo respaldo, conflictos y reintentos) y con el
-  flujo del instalador sin tocar la sesión KWin real.
+  takeover`/`restore`/`reset-script`/`auto-restore`, incluyendo respaldo,
+  conflictos, reintentos y baja de acciones `Dinamic Win11 Tiling:*` con
+  `none` persistido) y con el flujo de `install.sh`/`uninstall.sh` y de
+  `restore-watch.sh` (`systemctl` simulado) sin tocar la sesión KWin real.
+- Corrección del registro de atajos y del ciclo de vida pendiente de
+  validación en vivo tras el siguiente `mise run install`: comprobar que
+  `Super+flecha`, `Super+Shift+flecha`, picker/Assist y `Meta+Z` quedan con
+  atajo aunque `kglobalshortcutsrc` tuviera `none`, y que eliminar/desactivar
+  el complemento o ejecutar `mise run uninstall` restaura los seis atajos
+  nativos.
 - Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
   sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
   ventanas (1-a-1 y por bloque 1 ↔ N) ocurren por defecto con la misma tecla de
@@ -1159,6 +1223,36 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `TypeError ... of null` cuando el script se descarga con ventanas vivas, y
   el instalador fuerza descarga/recarga para que los atajos se registren tras
   liberar los nativos.
+- **Atajos del script en `none` y eliminación fuera de `uninstall.sh`
+  (corrección 2026-12-19):** sustituye la suposición anterior de que bastaba
+  liberar los atajos nativos y recargar para que las acciones del script
+  tomaran su secuencia. KGlobalAccel con `Autoloading` devuelve las claves
+  persistidas de cualquier acción no *fresh* aunque `ShortcutHandler` declare
+  otra secuencia; un `none` previo (de la primera versión con conflicto o de
+  teclas transitorias) dejaba sin atajo `Move window ←/↑/→/↓`, `Resize window
+  ←/→`, `Show snap layouts` y picker/Assist. Ahora:
+  - `native-arrows.sh reset-script` localiza las acciones
+    `Dinamic Win11 Tiling:*` (manifiesto, claves de `kglobalshortcutsrc` y
+    `allActionsForComponent`) y las da de baja con
+    `KGlobalAccel.unregister` antes de volver a cargar el script.
+  - `install.sh` deshabilita, fuerza `unloadScript` por D-Bus y espera
+    `isScriptLoaded=false`; luego limpia, copia, toma/restaura nativos,
+    habilita, recarga e instala el vigilante. `uninstall.sh` hace la secuencia
+    inversa y además descarga/limpia antes de restaurar los nativos.
+  - Para cubrir la eliminación desde Ajustes de KDE/KPackage o el borrado
+    directo (que no ejecutan `uninstall.sh` y dejan el script cargado en
+    memoria y `Enabled=true`), `restore-watch.sh` instala una unidad de
+    usuario systemd `.path` + `.service` (`dinamic-win11-tiling-restore`) que
+    vigila `kwin/scripts` y `kwinrc` y ejecuta `auto-restore` tras una pausa
+    breve: descarga forzada, `reset-script`, restauración de los nativos y
+    `Enabled=false` si faltan los archivos.
+  - `main.qml` registra las conexiones de señales de ventana en
+    `signalBindings`, las desconecta en `windowRemoved` y en
+    `Component.onDestruction`, y conserva los guards `if (!root) return`; esto
+    sustituye la protección solo por guards y evita que callbacks de una
+    instancia descargada sigan disparándose sobre un `root` nulo. Las
+    conexiones ya filtradas por versiones antiguas sin desconexión pueden
+    persistir hasta cerrar esas ventanas o reiniciar KWin/sesión.
 - **Implementación del corte UI (2026-12-19):** el FSM de UI usa un único
   `uiState` y `dispatch(event, payload)`; KRunner se invoca con `DBusCall`
   (`org.kde.krunner` `/App` `org.kde.krunner.App` `display`); los defaults y
@@ -1211,6 +1305,18 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
    resuelve en el instalador: toma de control por defecto con respaldo y
    restauración al desinstalar, y `--keep-native-arrows` como alternativa sin
    tocar los atajos nativos (§2, §9.3, §11).
+
+10. **Resuelta (2026-12-19) — atajos del script en `none` y restauración al
+    eliminar/desactivar el complemento:** KGlobalAccel con `Autoloading`
+    conserva entradas `none` no *fresh*; se resuelve con `reset-script`
+    (`unregister`) antes de cada carga y con descarga forzada
+    (`unloadScript`) verificada por `isScriptLoaded`. La eliminación por
+    KCM/KPackage o borrado directo y la desactivación en `kwinrc` se cubren
+    con el vigilante systemd de usuario (`restore-watch.sh` →
+    `auto-restore`), que restaura los atajos nativos y limpia el estado
+    huérfano; `mise run uninstall` sigue siendo la vía explícita. Las
+    conexiones de señales de ventana se desconectan al retirar ventanas y en
+    `Component.onDestruction` (`signalBindings`).
 
 ### Pendientes
 

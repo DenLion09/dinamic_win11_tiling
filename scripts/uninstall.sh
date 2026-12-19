@@ -18,14 +18,25 @@ reconfigure_kwin() {
     fi
 }
 
+# Stop the removal watcher first so it does not race with this explicit flow.
+if [ -f "$SCRIPT_DIR/restore-watch.sh" ]; then
+    bash "$SCRIPT_DIR/restore-watch.sh" remove
+fi
+
 if command -v kwriteconfig6 >/dev/null 2>&1; then
     kwriteconfig6 --file "$CONFIG_GLOBAL" --group Plugins --key "${ID}Enabled" false
 fi
 
 # Unload first so the script's ShortcutHandlers release the keys before the
-# native shortcuts are restored; the pause lets deferred destruction finish.
+# native shortcuts are restored.
 reconfigure_kwin
-sleep 0.5
+if [ -f "$SCRIPT_DIR/native-arrows.sh" ]; then
+    bash "$SCRIPT_DIR/native-arrows.sh" unload-script || true
+    # Drop the script's KGlobalAccel entries too, releasing any key still held
+    # and avoiding stale "none" entries if the plugin is reinstalled later.
+    bash "$SCRIPT_DIR/native-arrows.sh" reset-script || \
+        echo "Aviso: no se pudieron limpiar las acciones del script en KGlobalAccel." >&2
+fi
 rm -rf "$DEST"
 
 # native-arrows.sh retries if the script is still releasing a key.

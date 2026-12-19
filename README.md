@@ -33,8 +33,10 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 
 ## Requisitos
 
-- KDE Plasma 6 con KWin 6 y `gdbus` (GLib) para liberar/restaurar los atajos
-  nativos en conflicto durante la instalación y desinstalación.
+- **Requisitos**: `gdbus` (GLib) para liberar/restaurar los atajos nativos y
+  limpiar las acciones del script en KGlobalAccel; `systemctl --user` (systemd
+  de usuario) para el vigilante que restaura los atajos nativos si el
+  complemento se elimina o desactiva fuera de `mise run uninstall`.
 - Sesión Wayland. El entorno de referencia del proyecto es Plasma 6.3.6 sobre
   Wayland, con una pantalla y panel inferior.
 
@@ -185,7 +187,21 @@ Previous/Next Screen` (`Meta+Shift+←/→`). Guarda sus valores previos en
 `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`
 y `uninstall.sh` los restaura. Solo se tocan esas seis acciones; el tileo
 nativo por arrastre a bordes y los botones de maximizar/restaurar siguen
-igual. Para conservar los atajos nativos y reasignar los del script a mano:
+igual.
+
+La instalación también limpia las acciones previas propias del script en
+KGlobalAccel antes de recargarlo, para que `Super+flecha`,
+`Super+Shift+flecha`, `Meta+Z` y las teclas del selector se registren con la
+secuencia declarada aunque `kglobalshortcutsrc` tuviera entradas `none`.
+Además instala un vigilante de usuario de systemd
+(`dinamic-win11-tiling-restore.path` + `.service` en
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`): si eliminas o desactivas
+el complemento desde Ajustes de KDE o borras sus archivos sin usar
+`mise run uninstall`, el vigilante descarga el script, limpia su estado y
+restaura los atajos nativos. Si vuelves a habilitarlo después por Ajustes,
+repites `mise run install` para recuperar la gestión de atajos.
+
+Para conservar los atajos nativos y reasignar los del script a mano:
 
 ```bash
 mise run install-keep-native
@@ -205,6 +221,11 @@ KDE.
   nativos de KWin. `install.sh` los libera por defecto y `uninstall.sh` los
   restaura; si usas `--keep-native-arrows`, reasígnalos en la configuración
   de atajos de KDE.
+- Si desactivas y vuelves a activar el complemento desde Ajustes de KDE sin
+  ejecutar `mise run install`, el vigilante restaurará los atajos nativos al
+  desactivar y no volverá a liberarlos al reactivar; ejecuta la instalación
+  para recuperar la gestión de atajos. Si el gestor de usuario de systemd no
+  está disponible, elimina el complemento con `mise run uninstall`.
 - La barra de acción global (ranuras no básicas) y las transiciones de
   pantalla completa quedan para una iteración posterior.
 - Si tienes instalado el script antiguo `win11-snap-overlay`, ambos usan

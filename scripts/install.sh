@@ -45,14 +45,26 @@ if ! command -v kwriteconfig6 >/dev/null 2>&1; then
     exit 1
 fi
 
+# Pause an existing removal watcher while reinstalling so its auto-restore does
+# not race with the disable/unload/takeover sequence below.
+if [ -f "$ROOT/scripts/restore-watch.sh" ]; then
+    bash "$ROOT/scripts/restore-watch.sh" remove
+fi
+
 # Unload any previous instance before touching shortcuts: KWin's reconfigure
 # does not reload an already loaded script, and the old ShortcutHandlers must
 # release their keys so the native shortcuts can be restored or freed cleanly.
-# The short pause lets the deferred script destruction finish before the final
-# reload below.
 kwriteconfig6 --file "$CONFIG_GLOBAL" --group Plugins --key "${ID}Enabled" false
 reconfigure_kwin
-sleep 0.5
+if ! bash "$ROOT/scripts/native-arrows.sh" unload-script; then
+    echo "Aviso: KWin no confirmó la descarga de $ID; se continúa con la limpieza de atajos." >&2
+fi
+# Remove persisted KGlobalAccel entries for the script's actions: under
+# Autoloading a previous "none" would override the declared ShortcutHandler
+# sequences when the script loads again.
+if ! bash "$ROOT/scripts/native-arrows.sh" reset-script; then
+    echo "Aviso: no se pudieron limpiar las acciones previas del script en KGlobalAccel." >&2
+fi
 
 mkdir -p "$DEST"
 rm -rf "$DEST/contents" "$DEST/metadata.json"
@@ -76,6 +88,8 @@ if [ "$REPLACE_OLD" -eq 1 ]; then
     kwriteconfig6 --file "$CONFIG_GLOBAL" --group Plugins --key "win11-snap-overlayEnabled" false
     echo "win11-snap-overlay deshabilitado (sus archivos no se tocan)."
 fi
+
+bash "$ROOT/scripts/restore-watch.sh" install
 
 reconfigure_kwin
 

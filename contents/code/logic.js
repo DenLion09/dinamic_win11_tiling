@@ -638,7 +638,7 @@ function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
     if (!fitsSlot(window, target, minFrame, area, gap)) {
         return { type: "reject", reason: "minFrame" };
     }
-    if (mine && sameSlot(mine.slot, target)) {
+    if (mine && !mine.suspended && !mine.reservedMinimized && sameSlot(mine.slot, target)) {
         return { type: "noop", assignment: mine };
     }
     if (occupants.length === 0) {

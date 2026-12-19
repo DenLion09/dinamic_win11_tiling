@@ -280,6 +280,14 @@ test("planSnap assigns free slots, no-ops on the same slot and rejects unfit tar
     const mine = assignment(W, "Lhalf");
     assert.equal(Logic.planSnap([mine], W, mine.slot, null, a, 0).type, "noop");
 
+    // A suspended assignment (maximized/fullscreen) is not zoned: snapping
+    // it back to the remembered slot is a first snap, not a no-op.
+    const suspended = assignment(W, "Lhalf", { suspended: true, lastSlot: mine.slot });
+    const reattach = Logic.planSnap([suspended], W, mine.slot, null, a, 0);
+    assert.equal(reattach.type, "assign");
+    assert.equal(reattach.previous, suspended);
+    assert.equal(reattach.displacedReservations.length, 0);
+
     const tiny = { width: 1200, height: 500 };
     const rejected = Logic.planSnap([], W, Logic.slotAt(0, 0, 6, 12), tiny, a, 0);
     assert.deepEqual(rejected, { type: "reject", reason: "minFrame" });

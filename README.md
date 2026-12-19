@@ -82,7 +82,12 @@ Con una ventana acoplada enfocada, usa **`Super` + flecha**:
 - Si la zona de destino está libre, la ventana se mueve a ella.
 - Si está ocupada por otra ventana y ambas caben en su nueva zona, **se
   intercambian**: la otra ocupa la zona que deja libre la primera.
-- Si el destino está ocupado por varias ventanas o alguna no cabe, se aplica la
+- Si el destino está ocupado por varias ventanas que forman una partición
+  limpia de la zona, **se intercambia la ventana con todo el bloque**
+  conservando sus posiciones relativas (por ejemplo, `LEFT` contra `RIGHT`
+  dividido en `TR`+`BR`: la primera pasa a `RIGHT` y las otras dos a `TL` y
+  `BL`).
+- Si la ocupación no es una partición limpia o alguna no cabe, se aplica la
   política de desalojo: la ventana enfocada ocupa el destino y las ventanas que
   lo solapaban vuelven a su tamaño flotante anterior.
 

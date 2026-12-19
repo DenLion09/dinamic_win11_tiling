@@ -1,0 +1,852 @@
+# SRS — dinamic-win11-tiling
+
+Registro de requisitos y decisiones de diseño para un script de KWin que
+reproduce el tiling de Windows 11 (Snap Layouts, selector de zonas, Snap
+Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
+
+- **Estado:** diseño en validación. `contents/code/logic.js` está escrito y
+  testeado; `contents/ui/main.qml` aún no se implementa hasta validar este
+  documento.
+- **Fecha:** 2026-12-19
+- **Proyecto:** `dinamic-win11-tiling`
+- **Repositorio:** `~/trabajo/dinamic_win11_tiling`
+- **Entorno de referencia:** Plasma 6.3.6 / KWin 6.3.6 Wayland, una pantalla
+  1920×1080 (`eDP-1`), panel inferior. Área útil
+  `Workspace.clientArea(KWin.MaximizeArea, screen, desktop)` = 1920×1033.
+
+## 1. Objetivo y alcance
+
+- Objetivo: ofrecer acoplamiento de ventanas por zonas tipo Windows 11 con
+  overlay de selección, previsualización de geometría y Snap Assist.
+- Referencia principal de comportamiento y geometría: script instalado
+  `win11-snap-overlay` v1.12
+  (`~/.local/share/kwin/scripts/win11-snap-overlay`). No se modifican ni se
+  borran sus archivos; el script nuevo se instala con id independiente
+  `dinamic-win11-tiling`.
+- El overlay debe reutilizar el enfoque de zonas de `win11-snap-overlay`
+  (fracciones del área útil, `zoneRect`, `unfitZones`, ocupación al 85 %,
+  `cardGrid`/`cardOrigin`) pero con una máquina de estados explícita.
+- La lógica pura debe vivir en `contents/code/logic.js` y tener pruebas en
+  `tests/logic.test.mjs`; la UI y los servicios de KWin irán en
+  `contents/ui/main.qml`.
+- Fuera de alcance: reproducir la agrupación visual de la barra de tareas de
+  Windows 11.
+
+## 2. Restricciones y entorno
+
+- Toolchain gestionada con **mise** (`mise.toml`, Node 26.14.0).
+  Tareas: `mise run test`, `mise run install`, `mise run install-replace`,
+  `mise run uninstall`.
+- Flujo gitflow: rama de trabajo `feature/win11-tiling`, sin commits en
+  `main`/`develop`. No hay remoto configurado ni `gh` autenticado, así que no
+  se puede publicar ni abrir Pull Request por ahora.
+- APIs de KWin verificadas experimentalmente en este entorno:
+  `window.frameGeometry` es escribible; `window.tile = null`;
+  `window.setMaximize(false, false)`;
+  señales `interactiveMoveResizeStarted` / `interactiveMoveResizeFinished`;
+  `Workspace.clientArea(KWin.MaximizeArea, ...)`; invocación de atajos con
+  `KGlobalAccel.invokeShortcut`.
+- Conflictos conocidos:
+  - `win11-snap-overlay` está activo y usa `Meta+Z`. Mientras ambos scripts
+    estén habilitados habrá conflicto de atajo. Opción propuesta (no
+    confirmada): bandera `--replace-old` en `scripts/install.sh` que
+    deshabilita el plugin antiguo sin borrar archivos.
+  - Existe un comportamiento observado en el overlay antiguo: abierto con
+    `Meta+Z`, se cierra a los ~400 ms si el cursor no está sobre el botón o el
+    popup. El FSM nuevo solo aplica `leaveElapsed` en `PICKER_HOVER`.
+
+## 3. Glosario
+
+- **Área útil:** rectángulo de trabajo del monitor obtenido con
+  `Workspace.clientArea(KWin.MaximizeArea, screen, desktop)`.
+- **Ranura canónica:** rectángulo expresado en dozavos del área útil como
+  `(gx, gy, gw, gh)`; es la identidad lógica de una zona.
+- **Asignación (`assignment`):** registro de una ventana acoplada a una
+  ranura.
+- **`restoreRect`:** geometría flotante que tenía la ventana al entrar por
+  primera vez en una ranura.
+- **`lastSlot`:** ranura recordada tras maximizar o pasar a fullscreen.
+- **Reserva minimizada:** asignación conservada mientras la ventana está
+  minimizada, invisible para la ocupación.
+- **Barra de acción:** mecanismo de selección (picker de layouts, hover sobre
+  maximizar, arrastre a banda superior y Snap Assist) mediante el que se
+  puede invocar `snapTo(S)`. Es un disparador global, no un estado de ventana.
+- **Ranuras no aptas:** zonas más pequeñas que el tamaño mínimo de la
+  ventana; se atenúan y no se pueden elegir.
+
+## 4. Catálogo de layouts y ranuras canónicas
+
+### 4.1 Layouts
+
+Siete layouts, cada uno tesela el cuadrado unidad sin huecos ni solapes:
+
+1. `halves`: mitades izquierda/derecha.
+2. `thirds`: tercios izquierdo/centro/derecho.
+3. `leftWide`: 2/3 izquierda + dos tercios verticales a la derecha.
+4. `rightWide`: espejo de `leftWide`.
+5. `quarters`: cuatro cuadrantes.
+6. `rows`: fila superior y fila inferior.
+7. `focus`: 25 % izquierda + 50 % centro + 25 % derecha.
+
+Cada zona se define con fracciones `{fx, fy, fw, fh}`; todas las fracciones
+del catálogo son múltiplos de 1/12.
+
+### 4.2 Las 20 ranuras canónicas
+
+Una ranura guarda `(gx, gy, gw, gh)` en dozavos. Varias zonas de distintos
+layouts pueden normalizarse a la misma ranura. La geometría en píxeles se
+calcula siempre con `zoneRect` a partir de esas fracciones.
+
+| Ranura | `(gx,gy,gw,gh)` | Origen (layout/zona) |
+|---|---|---|
+| `Lhalf` | `(0,0,6,12)` | halves/left |
+| `Lthird` | `(0,0,4,12)` | thirds/left |
+| `Cthird` | `(4,0,4,12)` | thirds/center |
+| `Rthird` | `(8,0,4,12)` | thirds/right |
+| `Lwide` | `(0,0,8,12)` | leftWide/left |
+| `RtopThird` | `(8,0,4,6)` | leftWide/topRight |
+| `RbottomThird` | `(8,6,4,6)` | leftWide/bottomRight |
+| `Rwide` | `(4,0,8,12)` | rightWide/right |
+| `LtopThird` | `(0,0,4,6)` | rightWide/topLeft |
+| `LbottomThird` | `(0,6,4,6)` | rightWide/bottomLeft |
+| `Rhalf` | `(6,0,6,12)` | halves/right |
+| `TL` | `(0,0,6,6)` | quarters/topLeft |
+| `TR` | `(6,0,6,6)` | quarters/topRight |
+| `BL` | `(0,6,6,6)` | quarters/bottomLeft |
+| `BR` | `(6,6,6,6)` | quarters/bottomRight |
+| `Top` | `(0,0,12,6)` | rows/top |
+| `Bottom` | `(0,6,12,6)` | rows/bottom |
+| `Lquarter` | `(0,0,3,12)` | focus/left |
+| `Cwide` | `(3,0,6,12)` | focus/center |
+| `Rquarter` | `(9,0,3,12)` | focus/right |
+
+### 4.3 Geometría
+
+- `zoneRect(area, zone, gap)` redondea primero los bordes en píxeles (`x1`,
+  `x2`) y luego aplica el hueco `gap` por dentro de cada borde, de modo que
+  zonas adyacentes quedan alineadas al píxel y no se solapan incluso en
+  tamaños impares.
+- `zoneRectIn(...)` usa las mismas fracciones para el mini-diagrama de las
+  tarjetas.
+- `cardGrid` / `cardOrigin` calculan columnas, filas y origen de una fila
+  incompleta centrada; dibujo y hit-testing usan la misma función.
+- `unfitZones` devuelve las zonas que no cumplen el tamaño mínimo de la
+  ventana.
+- `cycleZone` (usado por la navegación del selector) avanza/retrocede con salto
+  circular saltando zonas no aptas.
+
+## 5. FSM de la interfaz (overlay)
+
+### 5.1 Estados y transiciones
+
+Un único campo `state` (string) y una función `dispatch(event, payload)`.
+Todos los estados son excluyentes.
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+
+    IDLE --> HOVER_PENDING: pointer sobre botón maximizar<br/>[hoverEnabled && ventana snappable]
+    HOVER_PENDING --> HOVER_PENDING: pointer sigue dentro del botón
+    HOVER_PENDING --> IDLE: pointer sale del botón / ventana desaparece
+    HOVER_PENDING --> PICKER_HOVER: dwellElapsed<br/>[pointer sigue en el botón]
+    HOVER_PENDING --> PICKER_SHORTCUT: Meta+Z<br/>[ventana activa snappable]
+    HOVER_PENDING --> DRAG_RETRACTED: moveStarted(W)
+
+    IDLE --> PICKER_SHORTCUT: Meta+Z<br/>[ventana activa snappable]
+    IDLE --> DRAG_RETRACTED: moveStarted(W)<br/>[W.move && W.resizeable]
+
+    PICKER_SHORTCUT --> PICKER_SHORTCUT: hover zona / Left Right / Up Down Tab / 1..7
+    PICKER_SHORTCUT --> POST_SNAP: click zona / Enter / Space<br/>[selección válida y cabe]
+    PICKER_SHORTCUT --> IDLE: Esc / Meta+Z / activeWindowChanged<br/>/ ventana cerrada / cambio escritorio-pantalla
+
+    PICKER_HOVER --> PICKER_HOVER: hover zona / teclas<br/>/ pointer dentro de popup o botón
+    PICKER_HOVER --> POST_SNAP: click zona / Enter / Space<br/>[selección válida y cabe]
+    PICKER_HOVER --> IDLE: Esc / Meta+Z / leaveElapsed [fuera de popup y botón]<br/>/ activeWindowChanged / ventana cerrada
+
+    DRAG_RETRACTED --> DRAG_PEEKING: dragTick<br/>[en banda superior && dragTopEnabled]
+    DRAG_RETRACTED --> DRAG_RETRACTED: dragTick [fuera de banda]
+    DRAG_RETRACTED --> IDLE: moveFinished / move termina / ventana cerrada
+    DRAG_RETRACTED --> DRAG_RETRACTED: screensChanged / currentDesktopChanged [retarget]
+
+    DRAG_PEEKING --> DRAG_FULL: dragTick<br/>[en banda && y - areaY < showDistance]
+    DRAG_PEEKING --> DRAG_PEEKING: dragTick [en banda, aún poco profundo]
+    DRAG_PEEKING --> DRAG_RETRACTED: dragTick [fuera de banda]
+    DRAG_PEEKING --> IDLE: moveFinished / move termina / ventana cerrada
+    DRAG_PEEKING --> DRAG_RETRACTED: screensChanged / currentDesktopChanged [retarget]
+
+    DRAG_FULL --> DRAG_FULL: dragTick sobre tarjeta<br/>[setSelection o clearSelection]
+    DRAG_FULL --> DRAG_PEEKING: dragTick<br/>[en banda && !profundo && !sobre popup]
+    DRAG_FULL --> DRAG_RETRACTED: dragTick<br/>[!en banda && !sobre popup]
+    DRAG_FULL --> POST_SNAP: moveFinished<br/>[highlightedZone != ""]
+    DRAG_FULL --> IDLE: moveFinished [sin zona] / move termina / ventana cerrada
+    DRAG_FULL --> DRAG_RETRACTED: screensChanged / currentDesktopChanged [retarget]
+
+    POST_SNAP --> ASSIST: settleElapsed<br/>[hay más de una ventana abierta && hay zonas vacías && snapAssist]<br/>abrir menú de huecos (gaps)
+    POST_SNAP --> IDLE: settleElapsed [ventana única]<br/>abrir buscador de Plasma (KRunner)
+    POST_SNAP --> IDLE: settleElapsed [sin huecos o snapAssist off]<br/>/ Esc / ventana cerrada / cambio escritorio-pantalla
+    POST_SNAP --> PICKER_SHORTCUT: Meta+Z [cancelar settle]
+    POST_SNAP --> DRAG_RETRACTED: moveStarted(W) [cancelar settle]
+
+    ASSIST --> POST_SNAP: click tarjeta / dígito n<br/>[colocar en primera zona vacía]
+    ASSIST --> ASSIST: candidata cerrada / placementFailed<br/>[quedan candidatas]
+    ASSIST --> IDLE: Esc / click en zona / activeWindowChanged<br/>/ snappedWindow cerrada / sin huecos / snapAssist off
+    ASSIST --> PICKER_SHORTCUT: Meta+Z [cerrar assist]
+    ASSIST --> DRAG_RETRACTED: moveStarted(W) [cerrar assist]
+```
+
+### 5.2 Transiciones globales
+
+| Evento | Estados afectados | Acción | Destino |
+|---|---|---|---|
+| `Meta+Z` | `PICKER_SHORTCUT`, `PICKER_HOVER` | toggle: cerrar picker | `IDLE` |
+| `Meta+Z` | `HOVER_PENDING`, `POST_SNAP`, `ASSIST` | cancelar timers/assist, abrir picker de ventana activa | `PICKER_SHORTCUT` |
+| `Meta+Z` | `DRAG_*` | ignorado | mismo estado |
+| `moveStarted(W)` | cualquier estado salvo `DRAG_*` | cerrar picker/assist, cancelar settle, iniciar drag (solo gesto de movimiento) | `DRAG_RETRACTED` |
+| `resizeStarted(W)` | cualquier estado | cerrar picker/assist/timers; iniciar resize de tiling si `W` está `ZONED` y `mouseResizeEnabled`; no entra en `DRAG_*` | `IDLE` |
+| `screensChanged` / `currentDesktopChanged` | `DRAG_*` | retarget, limpiar selección | `DRAG_RETRACTED` |
+| `screensChanged` / `currentDesktopChanged` | resto salvo `IDLE` | cerrar overlay y cancelar timers | `IDLE` |
+| `windowRemoved(W)` | `HOVER_PENDING` si `W == hoverWindow` | limpiar hover | `IDLE` |
+| `windowRemoved(W)` | picker si `W == pickerWindow` | cerrar picker | `IDLE` |
+| `windowRemoved(W)` | drag si `W == dragWindow` | reset drag | `IDLE` |
+| `windowRemoved(W)` | `ASSIST` si es candidata | refrescar lista; si no quedan, cerrar | `ASSIST` o `IDLE` |
+| `windowRemoved(W)` | `POST_SNAP`/`ASSIST` si `W == lastSnap.window` | cancelar/cerrar assist | `IDLE` |
+| `configChanged` | `ASSIST`/`POST_SNAP` si se desactiva `snapAssist` | cerrar assist / cancelar settle | `IDLE` |
+| `configChanged` | `PICKER_*` | reajustar tamaño del popup | mismo estado |
+
+### 5.3 Invariantes por estado
+
+- **`IDLE`:** overlay oculto, sin selección, sin timers de dwell/leave/assist.
+  Las escrituras pendientes de geometría pueden seguir en segundo plano.
+- **`HOVER_PENDING`:** `hoverWindow != null`, timer de permanencia activo,
+  overlay oculto.
+- **`PICKER_SHORTCUT` / `PICKER_HOVER`:** `pickerWindow != null`, overlay
+  visible, selección inicial en primera zona válida del primer layout, assist
+  cerrado. Solo `PICKER_HOVER` tiene timer de salida del cursor.
+- **`DRAG_*`:** `dragWindow != null`, `dragWindow.move == true`, picker y
+  assist cerrados, overlay visible. `DRAG_RETRACTED` sin selección;
+  `DRAG_PEEKING` solo asomo; `DRAG_FULL` permite selección.
+- **`POST_SNAP`:** overlay oculto, `lastSnap` guardado, timer de asentamiento
+  activo.
+- **`ASSIST`:** overlay de Snap Assist visible, `lastSnap` válido, `assistZones`
+  no vacío, `assistWindows` puede estar vacío (modo menú de huecos), picker y
+  drag inactivos.
+
+### 5.4 Disparadores, teclado y Snap Assist
+
+- **`Meta+Z`:** abre el selector anclado bajo el botón de maximizar. Solo se
+  cierra con `Esc`, selección, cambio de ventana/escritorio o cierre de
+  ventana; el origen `shortcut` no se cierra por salida del cursor.
+- **Hover en maximizar:** polling del cursor cada 50 ms; rectángulo del botón
+  con heurística de decoración (servidor: `derecha - 50*scale`, ancho
+  `24*scale`; CSD: franja equivalente de 40 px de alto). Tras permanencia
+  (`hoverDelay`) abre en `PICKER_HOVER`. Solo este origen se cierra al salir
+  del botón/popup.
+- **Arrastre a banda superior:** solo para gestos de movimiento
+  (`mode = move`), no para resize. Polling cada 16 ms al iniciar
+  `interactiveMoveResizeStarted`. Banda superior centrada y acotada en ancho
+  para no pisar el tileo nativo de KWin en las esquinas. Fases: asomo y barra
+  completa. Al soltar se aplica el snap aunque KWin haya maximizado o tileado
+  en paralelo.
+- **Resize con ratón:** `Super+clic izquierdo` + arrastrar sobre una ventana
+  `ZONED` sigue el flujo de la sección 6.6: cierra picker/assist, ajusta foco
+  y adyacentes en tiempo real, no entra en `DRAG_*` y no dispara Snap Assist.
+- **Teclado del selector:** `Left`/`Right` cambian de layout; `Up`/`Down`/`Tab`
+  cambian de zona (saltando no aptas); `1..7` eligen layout directamente;
+  `Enter`/`Space` aplican; `Esc` cierra. Los atajos de teclas sueltas se
+  registran dinámicamente solo mientras el overlay está abierto.
+- **Navegación de zonas:** `cycleZone` avanza/retrocede con salto circular
+  saltando zonas no aptas.
+
+#### Snap Assist y menú de huecos (gaps)
+
+- Tras un snap se reúnen rectángulos de ventanas visibles del mismo monitor y
+  escritorio.
+- Una zona está ocupada si alguna ventana no minimizada cubre ≥ 85 % de su
+  área (`zoneOccupied`). Las que no, son `emptyZones` (huecos).
+- El menú de huecos es el modo ampliado de `ASSIST`: se muestra siempre que,
+  tras acoplar a una zona, haya más de una ventana abierta y existan
+  `emptyZones` (aunque no haya candidatas). Si no hay candidatas, muestra solo
+  los huecos resaltados; si las hay, añade sus tarjetas.
+- Candidatas: hasta 6 ventanas del mismo monitor/escritorio, elegibles
+  (`normalWindow`, no fullscreen, no minimizada, redimensionable), no
+  `skipTaskbar`, distintas de la última acoplada, no colocadas ya por Assist,
+  no excluidas y que no ocupen ya ninguna zona del layout activo.
+- Las tarjetas se muestran en la primera zona vacía; al hacer clic o pulsar su
+  dígito se ejecuta `resolveSnap(candidata, primeraZona, {activate:false})`.
+  Después se recalcula: si quedan zonas vacías y candidatas, las tarjetas
+  pasan a la siguiente; si se acaban las candidatas pero quedan huecos, el
+  menú sigue mostrando solo los huecos; si no quedan huecos, se cierra.
+- Se cierra con `Esc`, clic en zona resaltada, cambio de ventana activa,
+  cierre de la ventana acoplada o cambio de escritorio/pantalla.
+
+### 5.5 Decisión tras acoplar: buscador de Plasma o menú de huecos
+
+Al completarse el **primer acople** de una ventana a una zona (paso desde
+`FLOATING` o `MAXIMIZED` a `ZONED`; nunca al maximizar, entrar en
+`FULLSCREEN` o minimizar), tras el asentamiento de `POST_SNAP` se evalúa el
+número de ventanas abiertas. Definiciones confirmadas: «buscador de Plasma»
+es **KRunner** y «menú de gaps» es el **menú de huecos** (`ASSIST`, sección
+5.4).
+
+- **Ventana única:** si la ventana acoplada es la única ventana abierta, no hay
+  nada que colocar en los huecos. Se abre KRunner para permitir lanzar la
+  siguiente aplicación, y la UI vuelve a `IDLE`. La invocación se hace con
+  `callDBus("org.kde.krunner", "/App", "org.kde.krunner.App", "display")` (o
+  `toggleDisplay` si ya está visible). KRunner no es una ventana de usuario
+  para el tiling: no cuenta en la ocupación, no es candidata y no altera
+  asignaciones ni `lastSnap`.
+- **Hay otras ventanas abiertas:** se abre el menú de huecos (`ASSIST`,
+  sección 5.4): muestra las zonas vacías del layout activo y las tarjetas de
+  candidatas que existan. Si no hay huecos o `snapAssist` está desactivado, no
+  se abre nada y queda `IDLE`.
+- **Ámbito del conteo (confirmado):** únicamente ventanas de usuario del
+  escritorio actual y del mismo monitor que la ventana acoplada, incluyendo la
+  propia acoplada; las minimizadas siguen siendo ventanas abiertas; se excluyen
+  los overlays propios, docks/paneles, el escritorio, ventanas de otros
+  monitores/escritorios y ventanas internas de utilidades (KRunner, OSD, etc.).
+- **Solo primer acople (confirmado):** la decisión se dispara únicamente cuando
+  la ventana pasa a `ZONED` desde `FLOATING` o `MAXIMIZED` (picker, banda
+  superior, `snapTo` o transición directa). **No dispara** en transiciones
+  `ZONED → ZONED`, swaps (6.4), `snapTo` de una ventana ya `ZONED`,
+  redimensionado (6.5/6.6), restauración de una ventana minimizada ni
+  `FULLSCREEN`.
+- **Configuración:** `finderOnAlone` (por defecto `true`) controla la apertura
+  de KRunner cuando la ventana es la única abierta. Si se desactiva, esa
+  situación vuelve directamente a `IDLE`.
+
+## 6. FSM de ventana en zonas
+
+Este es el modelo corregido: sin contenedor/caja `ZONAS`; las zonas son
+estados de primer nivel. La lista de transiciones directas sustituye la
+escalera anterior de 20 ranuras (`Lhalf → Lthird → Lwide → Lquarter → ...`).
+
+```mermaid
+stateDiagram-v2
+    [*] --> FLOATING
+
+    FLOATING --> LEFT
+    FLOATING --> RIGHT
+    FLOATING --> MAXIMIZED
+    FLOATING --> MINIMIZED
+
+    MAXIMIZED --> TOP
+    MAXIMIZED --> LEFT
+    MAXIMIZED --> RIGHT
+    MAXIMIZED --> FLOATING: restaurar
+
+    TOP --> TL
+    TOP --> TR
+    TOP --> MAXIMIZED
+
+    BOTTOM --> BL
+    BOTTOM --> BR
+    BOTTOM --> FLOATING
+
+    TL --> TOP
+    TL --> LEFT
+
+    LEFT --> TL
+    LEFT --> BL
+    LEFT --> RIGHT
+
+    BL --> BOTTOM
+    BL --> LEFT
+
+    TR --> TOP
+    TR --> RIGHT
+
+    RIGHT --> TR
+    RIGHT --> BR
+    RIGHT --> LEFT
+
+    BR --> BOTTOM
+    BR --> RIGHT
+
+    FLOATING --> FULLSCREEN: fullscreen
+    MAXIMIZED --> FULLSCREEN: fullscreen
+    LEFT --> FULLSCREEN
+    RIGHT --> FULLSCREEN
+    TOP --> FULLSCREEN
+    BOTTOM --> FULLSCREEN
+    TL --> FULLSCREEN
+    TR --> FULLSCREEN
+    BL --> FULLSCREEN
+    BR --> FULLSCREEN
+    FULLSCREEN --> FLOATING: salir [estado previo o FLOATING]
+
+    MINIMIZED --> FLOATING: restaurar
+```
+
+### 6.1 Transiciones directas
+
+| Desde | Hacia |
+|---|---|
+| `FLOATING` | `LEFT`, `RIGHT`, `MAXIMIZED`, `MINIMIZED` |
+| `MAXIMIZED` | `TOP`, `LEFT`, `RIGHT` (+ `FLOATING` por restaurar) |
+| `TOP` | `TL`, `TR`, `MAXIMIZED` |
+| `BOTTOM` | `BL`, `BR`, `FLOATING` |
+| `TL` | `TOP`, `LEFT` |
+| `LEFT` | `TL`, `BL`, `RIGHT` |
+| `BL` | `BOTTOM`, `LEFT` |
+| `TR` | `TOP`, `RIGHT` |
+| `RIGHT` | `TR`, `BR`, `LEFT` |
+| `BR` | `BOTTOM`, `RIGHT` |
+
+### 6.2 Barra de acción (transición global)
+
+La barra de acción (picker de layouts, hover/atajo, arrastre a banda superior
+y Snap Assist) es ortogonal al grafo directo:
+
+- Desde `FLOATING`, `MAXIMIZED` o cualquier zona, `snapTo(S)` puede llevar a
+  **cualquiera de las 20 ranuras canónicas** de la sección 4.2.
+- Esto incluye las 12 ranuras que no participan en el grafo directo:
+  `Lthird`, `Lwide`, `Lquarter`, `Rthird`, `Rwide`, `Rquarter`, `Cthird`,
+  `Cwide`, `LtopThird`, `LbottomThird`, `RtopThird`, `RbottomThird`.
+- Si el destino está ocupado, se resuelve con R4 (libre, misma ranura, swap o
+  evict). Si no cumple el tamaño mínimo de la ventana, se rechaza sin cambios.
+- Desde esas 12 ranuras también aplican las salidas globales: desacoplar a
+  `FLOATING`, maximizar, minimizar (reserva) y fullscreen.
+
+### 6.3 Fullscreen y minimizado
+
+- **Fullscreen:** entra desde cualquier estado acoplable; al salir vuelve al
+  estado previo (`MAXIMIZED` o la ranura de origen) si sigue siendo válido; si
+  no, a `FLOATING`.
+- **Minimizado:** desde una zona o maximizado conserva la ranura/estado como
+  reserva; al restaurar vuelve a su ranura si sigue libre y, si fue robada,
+  pasa a `FLOATING`. Al minimizar no ocupa hueco para Snap Assist.
+
+### 6.4 Intercambio de ventanas por defecto
+
+El intercambio de ventanas forma parte del mismo flujo de transiciones y se
+ejecuta con la **misma tecla de transición**, sin modificador adicional
+(nada de `Super+Shift+...`).
+
+- **Regla general:** si una transición directa desde la zona `A` (ocupada por
+  la ventana enfocada `W`) apunta a una zona `B` ocupada por otra ventana `X`,
+  el resultado es el intercambio `W ↔ X`: `W → B` y `X → A`. El intercambio
+  tiene prioridad sobre la transición normal (no se colapsa a `RIGHT`, no se
+  evicta) y es simétrico.
+- **Ejemplo canónico:** con `W` en `TR` (enfocada) y `X` en `BR`, `Super+↓`
+  intercambia `TR` y `BR` en lugar de cambiar a `RIGHT`; `Super+↑` desde `BR`
+  hace el intercambio inverso.
+- **Cobertura:** aplica a todos los pares de zonas adyacentes o relacionadas
+  por el flujo de transiciones que puedan estar ocupadas simultáneamente
+  (`TR ↔ BR`, `TL ↔ BL`, `TL ↔ TR`, `BL ↔ BR`, `LEFT ↔ RIGHT`,
+  `TOP ↔ BOTTOM` y cualquier otro par alcanzado por la sección 6.1) y a todas
+  las combinaciones de ocupación, en cualquier dirección y lado de la
+  pantalla.
+- **Condiciones:** ambas ventanas deben ser elegibles (R1), estar en la misma
+  pantalla/escritorio y no minimizadas; el destino debe tener un único
+  ocupante `X` y ambas ventanas deben caber en la ranura que reciben. Cada una
+  conserva su `restoreRect` (R5); las geometrías se reafirman con R13.
+- **Destino libre:** si `B` no está ocupada, se aplica la transición normal.
+- **Destino con reserva minimizada:** no hay intercambio con una ventana
+  minimizada; se aplica R8 (la reserva se libera si el snap la ocupa).
+- **Destino con varios ocupantes** (por ejemplo `RIGHT` subdividido en `TR` y
+  `BR`): no hay intercambio 1-a-1 posible; se aplica la resolución normal de R4
+  (rechazo o evict según el caso) salvo que la dirección identifique de forma
+  unívoca a una única ventana destino.
+- **Vía barra de acción (`snapTo`):** aplica la misma prioridad de swap por
+  defecto de R4, sin tecla modificadora; si no hay `S0` desde el que
+  intercambiar (ventana flotante), se resuelve con evict.
+
+### 6.5 Redimensionado con ventanas adyacentes
+
+El redimensionado usa el mismo flujo direccional, pero **sí exige un
+modificador extra**: `Super+Shift+←/→/↑/↓`. Sin `Shift`, la flecha ejecuta la
+transición normal o el swap por defecto (sección 6.4). Con `Shift`, no se
+cambia de estado/ranura: se mueve el borde del foco y se ajustan las ventanas
+adyacentes.
+
+- **Semántica de la dirección:** la flecha indica hacia dónde crece el foco.
+  `Super+Shift+→` expande el foco por su borde derecho; `←` por el izquierdo;
+  `↑` por el superior; `↓` por el inferior.
+- **Afectación en cadena local:** el foco gana `resizeStep` (o el máximo
+  posible) en esa dirección y las ventanas adyacentes que tocan ese borde
+  ceden la misma distancia en sentido contrario. Si el borde del foco toca
+  varias ventanas (p. ej. `LEFT` contra `TR` y `BR` apiladas), todas las que
+  tocan el segmento se reducen en la misma cuantía; el borde permanece recto.
+- **Sin vecino:** si hay espacio libre en esa dirección, el foco crece hacia
+  él sin afectar a otras ventanas; si ya está contra el borde del área útil, es
+  no-op.
+- **Límites:** la expansión se recorta al máximo posible que:
+  - no saca ninguna ventana del área útil,
+  - no introduce solapes (R3),
+  - respeta el tamaño mínimo de todas las ventanas afectadas (`minFrame`),
+  - conserva los huecos `snapGap`.
+  Si el máximo calculado es 0, la operación es no-op.
+- **Reversibilidad:** para devolver espacio se enfoca la ventana vecina y se
+  expande en dirección contraria (no hay un comando separado de «encoger»).
+- **Intercambio posterior:** el swap de la sección 6.4 intercambia las
+  `effectiveRect` de las ventanas (cada una conserva su `restoreRect`).
+- **Persistencia del tamaño:** una ventana redimensionada sigue siendo
+  `ZONED`, conserva su ranura canónica de origen como contexto y pasa a tener
+  `rect`/`effectiveRect` propio (`resized: true`). Un nuevo snap canónico o un
+  `unsnap` reemplazan/descartan el tamaño personalizado; un swap intercambia
+  los `rect` efectivos entre las dos ventanas (sección 6.4).
+
+### 6.6 Redimensionado con ratón en tiling (`Super+clic izquierdo` + arrastrar)
+
+Plasma/KWin permite redimensionar con `Super+clic izquierdo` y arrastrando el
+ratón. Ese gesto debe seguir funcionando cuando la ventana está acoplada y
+debe ajustar también a las ventanas adyacentes, igual que R16.
+
+- **Inicio:** `interactiveMoveResizeStarted` distingue si el gesto es
+  movimiento o redimensionado (`mode = resize`). Solo en modo resize y con la
+  ventana en estado `ZONED` se activa el redimensionado en tiling. En ventanas
+  `FLOATING` se conserva el comportamiento nativo de KWin.
+- **Bordes:** el borde o esquina que KWin esté redimensionando define las
+  direcciones afectadas (izquierda/derecha/arriba/abajo; una esquina afecta dos
+  ejes a la vez).
+- **Snapshots y arrastre:** al iniciar se guarda una copia de los `rect`
+  efectivos de las asignaciones del mismo monitor/escritorio. En cada
+  actualización del arrastre se calcula el delta respecto al snapshot, se
+  recorta a los límites (área útil, `minFrame`, `snapGap`, sin solapes) y se
+  aplica en tiempo real al foco y a las ventanas adyacentes que tocan el borde
+  arrastrado, con la misma regla de la sección 6.5.
+- **Vecinos múltiples:** si el borde tocado coincide con varias ventanas (por
+  ejemplo `LEFT` contra `TR` y `BR`), todas reciben el mismo delta y el
+  recorte se hace al mínimo común para que el borde siga recto.
+- **Actualización:** las escrituras de geometría se hacen de forma inmediata o
+  limitada por frame, no con el retardo de R13; al terminar
+  (`interactiveMoveResizeFinished`) se aplica una última reafirmación (R13).
+- **Commit:** al soltar se persisten los nuevos `rect` con `resized: true` en
+  todas las ventanas afectadas. Si no hubo desplazamiento o el máximo recortado
+  es 0, no hay cambios. Cancelar con `Esc` restaura el snapshot inicial.
+- **Interacción con el FSM de UI:** un gesto de redimensionado **no** es un
+  arrastre a banda superior y no entra en `DRAG_*`; si había picker/assist
+  abierto se cierra a `IDLE`. Al soltar no se dispara Snap Assist.
+- **Geometría externa (R10):** durante un resize de tiling activo, los cambios
+  de geometría del foco y de los vecinos son internos y no deben liberar
+  asignaciones ni disparar R10. Si KWin aplica un tile/maximize nativo ajeno al
+  gesto, se resuelve al finalizar según R10.
+- **Configuración:** `mouseResizeEnabled` (por defecto `true`) permite desactivar
+  la integración del ratón sin tocar el comportamiento nativo de KWin.
+
+## 7. Reglas para ventanas en zonas (R1–R18)
+
+Cada ventana zonificada guarda una asignación:
+
+```text
+{
+  window,
+  slot,                            // ranura canónica de origen (dozavos)
+  rect,                            // effectiveRect actual (píxeles)
+  resized: bool,                   // true tras redimensionar (6.5 / 6.6)
+  screenName, desktopId, area,
+  restoreRect,                     // geometría flotante previa al primer snap
+  originLayout, originZone,        // metadatos / asistencia
+  reservedMinimized: bool,
+  lastSlot: slot | null            // ranura recordada tras maximizar/fullscreen
+}
+```
+
+En ventanas sin redimensionar `rect` coincide con `zoneRect(slot)`. En ventanas
+redimensionadas `rect` es la geometría efectiva y `slot` conserva la ranura
+canónica de contexto.
+
+Los overlays internos (`pid == -1`, sin `normalWindow`) nunca entran al
+registro.
+
+- **R1. Elegibilidad.** Solo ventanas `normalWindow`, vivas, redimensionables,
+  no fullscreen y no minimizadas. Diálogos, popups, docks, OSD y overlays
+  internos quedan fuera. Para tarjetas de Snap Assist se excluyen además
+  `skipTaskbar`.
+- **R2. Ranura canónica.** Todo snap inicial se normaliza a una ranura en
+  dozavos. Una ventana tiene como máximo una asignación. El ámbito es
+  `(pantalla, escritorio)`: ventanas de otro escritorio/pantalla no interfieren.
+  Tras un redimensionado (R16) se conserva la ranura canónica de origen como
+  contexto y se usa `rect` (`effectiveRect`) para la geometría efectiva.
+- **R3. Exclusividad y no solapamiento.** Dos ventanas `ZONED` en la misma
+  pantalla y escritorio no pueden tener rectángulos efectivos que se solapen
+  en área (cualquier solape positivo). Las flotantes sí pueden solaparse con
+  todo. Una minimizada conserva su ranura como reserva, invisible para la
+  ocupación.
+- **R4. Resolver un snap (`resolveSnap(W, S, contexto)`).** Antes de aplicar
+  nada se comprueba que `S` cumple el tamaño mínimo de `W`; si no, se rechaza
+  y todo queda como estaba.
+
+  | Caso | Condición | Resultado |
+  |---|---|---|
+  | Libre | Ninguna asignación solapa `S` | `W → S`; se libera su ranura anterior si la tenía |
+  | Misma ranura | `W` ya está en `S` | No-op de geometría; se actualiza contexto |
+  | Swap | `W` tiene ranura origen `S0`, hay exactamente una `X` no minimizada que ocupa `S`, y `S0` cumple el mínimo de `X` | `W → S` y `X → S0`; cada una conserva su `restoreRect`. Es el comportamiento por defecto, sin modificador extra |
+  | Evict | Cualquier otro caso con solapes: `W` flotante sin `S0`, varias `X`, solape parcial, `X` no cabe en `S0`, `X` minimizada | `W → S`; toda `X` asignada que solape `S` pierde la asignación; las no minimizadas vuelven a su `restoreRect` (recortado al área útil), las minimizadas siguen minimizadas con su geometría; se libera `S0` |
+  | Flotante no registrada | Una flotante cubre ≥ 85 % de `S` | No se toca; `W` queda encima si la acción es de usuario |
+  | No cabe | `S` < tamaño mínimo de `W` | Rechazo, sin cambios |
+
+- **R5. Captura de `restoreRect`.** Al entrar en una zona desde `FLOATING` se
+  guarda `frameGeometry`. Si viene de `MAXIMIZED`/`FULLSCREEN`, se guarda la
+  geometría restaurada que da KWin (o, si no se puede obtener, una ventana
+  centrada al 70 % del área útil). Los saltos entre zonas y los swaps **no**
+  pisan `restoreRect`.
+- **R6. Desacoplar (`unsnap(W)`).** `Win+Down`, drop fuera de zona o pérdida de
+  snap restauran `restoreRect` recortado al área útil de la pantalla actual y
+  cumpliendo tamaño mínimo; se elimina la asignación y la ventana pasa a
+  `FLOATING`.
+- **R7. Maximizar / fullscreen.** Al maximizar o entrar en fullscreen se libera
+  la ranura (deja de contar como ocupada) pero se guarda `lastSlot` con su
+  contexto. Al salir: si `lastSlot` sigue libre (ninguna asignación actual la
+  solapa), la ventana sigue en la misma pantalla/escritorio y cabe, se
+  reengancha a esa ranura y se reaplica la geometría; si no, `FLOATING`.
+  Cuando otra ventana ocupa una ranura que era `lastSlot` de alguien, ese
+  `lastSlot` se invalida.
+- **R8. Minimizar.** La asignación se conserva como reserva
+  (`reservedMinimized`): no ocupa hueco para Snap Assist ni candidatos, pero sí
+  puede ser desplazada. Si otra ventana hace snap en su ranura, la reserva se
+  elimina (sigue minimizada). Al restaurar: si la reserva sigue, se reaplica la
+  geometría de la ranura; si fue robada, la ventana restaura a `FLOATING`.
+- **R9. Cierre.** `windowRemoved` elimina la asignación al instante y libera la
+  ranura. **No hay reflujo automático** de las demás ventanas ni se abre Snap
+  Assist por cerrar una ventana. Si había overlays abiertos, el FSM de UI
+  decide refrescar o cerrar.
+- **R10. Cambios externos de geometría.** Se ignoran variaciones producidas
+  por escrituras propias pendientes, por `setMaximize`/`tile` provocados por
+  nosotros o por un resize de tiling activo (sección 6.6, foco y vecinos). Si
+  `frameGeometryChanged` difiere más de 1 px del objetivo sin escritura
+  pendiente ni resize activo, o KWin tilea/maximiza nativamente una ventana
+  zoned, se libera la asignación y la ventana pasa a `FLOATING`. Durante un
+  arrastre o resize de tiling no se libera hasta soltar.
+- **R11. Pantallas, escritorios y resolución.** Cambiar de escritorio actual no
+  altera las asignaciones de cada escritorio. Mover una ventana a otra
+  pantalla/escritorio libera su asignación; si se suelta en zona en la nueva
+  pantalla, se crea una nueva. Si cambia la geometría de una pantalla
+  (resolución, panel, escala), se recalcula cada ranura: si cabe y sigue sin
+  solapes se reaplica; si no cabe, se desacopla a `FLOATING`.
+- **R12. Ocupación y Snap Assist.**
+  - El contexto es el layout de la acción de snap (`layoutId`, pantalla,
+    escritorio, área, gap).
+  - Una zona está ocupada si alguna ventana **no minimizada** de esa
+    pantalla/escritorio cubre ≥ 85 % de su rect (`zoneOccupied` de
+    `win11-snap-overlay`), usando el `rect` efectivo si está redimensionada.
+    Las reservas minimizadas no cuentan.
+  - Candidatas y tarjetas se rigen por la sección 5.4; máximo 6 tarjetas.
+    El menú de huecos (`ASSIST`) se abre con zonas vacías aunque no haya
+    candidatas (sección 5.5).
+  - Al colocar una candidata se ejecuta `resolveSnap(candidata, primeraZona,
+    {activate:false})`; si era zoned en otro sitio, eso libera o intercambia su
+    ranura vieja según R4. Después se recalcula el siguiente hueco.
+- **R13. Aplicación de geometría.** Toda asignación pasa por el servicio de
+  escrituras pendientes (hasta 3 pasadas, ~100 ms): en cada pasada limpia
+  `maximizeMode`/`tile` si hiciera falta y reescribe la ranura. Se cancela si
+  la ventana se cierra, si empieza un arrastre del usuario o si se resuelve un
+  nuevo snap/unsnap para esa ventana. El temporizador de asentamiento de Snap
+  Assist (~300 ms) espera a que terminen las pasadas. Durante el resize con
+  ratón las escrituras son inmediatas o limitadas por frame, con reafirmación
+  final al soltar (sección 6.6).
+- **R14. Límites conocidos.** No se reproduce la agrupación visual de la barra
+  de tareas de Windows 11. Las asignaciones no se persisten entre recargas del
+  script (las ventanas quedan donde estén pero sin registro). Los overlays
+  propios no son ventanas de usuario.
+- **R15. Intercambio por defecto en el flujo de transiciones.** Toda transición
+  directa entre zonas cuya destino esté ocupado por una ventana visible se
+  resuelve como intercambio 1-a-1 (`W ↔ X`) antes que como transición normal o
+  evict, usando el mismo atajo `Super+flecha` sin modificador adicional. La
+  regla completa y sus condiciones están en la sección 6.4 y extiende el caso
+  Swap de R4 a todo el grafo de transiciones (todas las direcciones y pares
+  posibles). En ventanas redimensionadas intercambia sus `rect` efectivos.
+- **R16. Redimensionado con adyacentes.** `Super+Shift+flecha` es el único
+  flujo de teclado que exige modificador extra. Desplaza el borde del foco en
+  la dirección indicada y ajusta inversamente a las ventanas adyacentes que
+  tocan ese borde (sección 6.5), en pasos de `resizeStep`, sin solapes, dentro
+  del área útil, respetando `minFrame` y `snapGap`. El resultado se guarda como
+  `rect` efectivo con `resized: true`; un nuevo snap canónico o un `unsnap`
+  reemplazan o descartan ese tamaño personalizado, mientras que el swap
+  intercambia los `rect` efectivos (R15).
+- **R17. Redimensionado con ratón en tiling.** `Super+clic izquierdo` +
+  arrastrar sobre una ventana `ZONED` (con `mouseResizeEnabled`) redimensiona
+  en tiempo real el foco y las ventanas adyacentes que tocan el borde o
+  esquina arrastrados, con las mismas reglas de límites que R16 pero usando el
+  delta del puntero desde el snapshot inicial. Al soltar persiste `rect` con
+  `resized: true`; cancelar restaura el snapshot; no entra en `DRAG_*` ni abre
+  Snap Assist. El detalle está en la sección 6.6. En ventanas `FLOATING`
+  se mantiene el comportamiento nativo de KWin.
+- **R18. Decisión tras acoplar.** Al dejar una ventana acoplada por primera
+  vez a una zona (paso de `FLOATING`/`MAXIMIZED` a `ZONED`; nunca al
+  maximizar, entrar en fullscreen o minimizar), tras el asentamiento: si es la
+  única ventana de usuario abierta en el escritorio actual y mismo monitor, se
+  abre KRunner y la UI vuelve a `IDLE`; si hay más ventanas abiertas se abre
+  el menú de huecos (`ASSIST`) cuando haya zonas vacías y `snapAssist` esté
+  activo. No dispara en transiciones entre zonas, swaps, resize ni
+  restauración de minimizada. Detalle en la sección 5.5.
+
+### 7.1 Flujo de `applySnap`
+
+1. Validar que la ventana es snappable (R1) y que la zona cumple su tamaño
+   mínimo (R4).
+2. Calcular el rectángulo con el área del monitor de la ventana y `snapGap`.
+3. Limpiar estado nativo de KWin: `setMaximize(false, false)`, `tile = null`.
+4. Escribir `frameGeometry`.
+5. Reafirmar la geometría con escrituras pendientes (R13).
+
+## 8. Configuración
+
+Leída de `kwinrc` (`KWin.readConfig`) con coerción segura y valores por
+defecto:
+
+| Clave | Default | Descripción |
+|---|---|---|
+| `snapGap` | `0` | Hueco interior entre zona y borde (px), como Win11 |
+| `hoverEnabled` | `true` | Hover sobre maximizar abre selector |
+| `hoverDelay` | — | Tiempo de permanencia para abrir por hover |
+| `dragTopEnabled` | `true` | Arrastrar a banda superior activa selector |
+| `activationDistance` | — | Distancia para la fase de barra completa |
+| `snapAssist` | `true` | Mostrar menú de huecos (Snap Assist) tras acoplar |
+| `finderOnAlone` | `true` | Abrir buscador de Plasma (KRunner) al primer acople si la ventana es la única abierta del escritorio actual y mismo monitor (sección 5.5 / R18) |
+| `pickerColumns` | — | Columnas del selector |
+| `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); configurable |
+| `mouseResizeEnabled` | `true` | Integrar `Super+clic izquierdo` + arrastrar en el tiling (sección 6.6 / R17) |
+| `debugLog` | `false` | Log de depuración |
+
+Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
+`clampNumber` dentro de rangos válidos. `Super+flecha` ejecuta transición/swap;
+`Super+Shift+flecha` ejecuta redimensionado (R16).
+
+## 9. Arquitectura prevista
+
+### 9.1 `contents/code/logic.js` (implementado)
+
+Lógica pura: catálogo de layouts, geometría, rejilla de tarjetas, banda
+superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
+
+### 9.2 Funciones puras pendientes en `logic.js`
+
+- `slotOf`, `slotRect`, `slotKey`, `slotsOverlap`, `sameSlot`.
+- Transiciones directas del FSM de ventana (sección 6.1), transiciones
+  globales de barra de acción/fullscreen y resolución de intercambios
+  (sección 6.4, p. ej. `planTransition(state, direction, assignments)`).
+- `planSnap(assignments, window, targetSlot, minFrame)` puro: devuelve
+  `reject` / `noop` / `assign` / `swap` / `evict` con ventanas y ranuras
+  destino; `swap` es el resultado por defecto cuando procede.
+- `planResize(assignments, focusedWindow, direction, resizeStep, minFrame)` puro:
+  devuelve `noop` o los nuevos `rect` para el foco y todas las ventanas
+  adyacentes afectadas, con delta recortado a mínimos, área útil y huecos.
+  Debe aceptar tanto `delta = resizeStep` (teclado) como `delta` variable del
+  arrastre del ratón y soportar dos ejes simultáneos (esquinas).
+- `planMouseResize(snapshot, focusedWindow, edges, delta, minFrame)` o reutilizar
+  `planResize` con snapshot: calcula rects nuevos para foco y vecinos durante
+  `Super+clic izquierdo` + arrastrar (sección 6.6).
+- `postSnapDecision(snappedWindow, windows, emptyZones, settings,
+  isFirstSnap)` puro: devuelve `'finder'` (ventana única), `'gaps'` (hay más
+  ventanas y huecos) o `'none'`, aplicando solo primer acople, ámbito de
+  escritorio actual y mismo monitor y exclusiones de la sección 5.5.
+- `isReservedMinimized` y exclusión de reservas en la ocupación.
+- Tests nuevos para R1–R18: swap por defecto sin modificador en todos los pares
+  y direcciones (incluido `TR ↔ BR` con `Super+↓/↑` y prioridad sobre `RIGHT`);
+  swap solo si ambas ventanas caben; evict con varias conflictivas, solape
+  parcial o minimizada; rechazo por tamaño mínimo; invalidación de `lastSlot`;
+  ocupación al 85 %; conservación de `restoreRect` en saltos y swaps;
+  redimensionado con `Super+Shift` afectando uno y varios vecinos, sin solapes,
+  con límites de mínimo/área útil y no-op en bordes; resize con ratón desde
+  borde/esquina, vecinos múltiples, cancelación con `Esc`, commit al soltar y
+  no interferencia con el overlay/Snap Assist; decisión tras acoplar: única
+  ventana → KRunner, varias con huecos → menú de huecos con y sin candidatas,
+  sin huecos → `none`, contando solo escritorio actual y mismo monitor, y no
+  disparo en maximizado/fullscreen/minimizado, swap, transición entre zonas,
+  restauración ni resize.
+
+### 9.3 Componentes pendientes
+
+- `contents/ui/main.qml` (FSM de UI y servicios KWin).
+- `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
+- `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
+- `scripts/install.sh`, `scripts/uninstall.sh`.
+- `README.md`, `LICENSE`.
+
+### 9.4 Referencias de implementación
+
+- `win11-snap-overlay/contents/code/logic.js`: catálogo y geometría de zonas.
+- `win11-snap-overlay/contents/ui/main.qml`: patrones KWin.
+- `win11-snap-overlay/contents/ui/LayoutCard.qml`,
+  `AssistCard.qml`: tarjetas y `KWinQml.WindowThumbnail`.
+- `center-new-windows`, `movewindow`: `clientArea(MaximizeArea)` y redondeo de
+  `frameGeometry`.
+- `videowall`: uso de `window.tile` y `${area}`.
+
+## 10. Pruebas y criterios de aceptación
+
+- Estado actual: 15 tests en `tests/logic.test.mjs`, todos pasan con
+  `mise run test`.
+- Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
+  impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
+  ciclado de zonas, ocupación/Snap Assist y coerción de config.
+- Pendiente: tests de transiciones del FSM de ventana (6.1), swaps (6.4),
+  redimensionado por teclado y ratón (6.5 y 6.6), decisión tras acoplar
+  (5.5), barra de acción global y reglas R1–R18.
+- Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
+  sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
+  ventanas ocurren por defecto con la misma tecla de transición y sin
+  modificador extra; `Super+Shift+flecha` y `Super+clic izquierdo` + arrastrar
+  redimensionan foco y adyacentes sin solapes y respetando mínimos;
+  `Super+clic izquierdo` sobre `ZONED` no abre picker/Snap Assist ni dispara
+  snap por banda superior; Snap Assist ocupa zonas vacías; al acoplar por
+  primera vez a una zona (`FLOATING`/`MAXIMIZED` → `ZONED`), si la ventana es
+  la única abierta en el escritorio actual y mismo monitor se abre KRunner y
+  si hay más ventanas se abre el menú de huecos (con tarjetas si hay
+  candidatas, solo huecos si no); no hay solapes entre ventanas zoned; cerrar una ventana no
+  refluye ni abre Assist.
+
+## 11. Decisiones sustituidas y registro de cambios
+
+- **20 ranuras:** se mantiene el catálogo canónico de 20 dozavos como destino
+  de `snapTo` desde la barra de acción.
+- **Escalera de `Win+←/→`:** la tabla anterior de 20 filas
+  (`Lhalf → Lthird → Lwide → Lquarter → Lhalf`, espejos, promociones, etc.)
+  queda **sustituida** por las transiciones directas de la sección 6.1 para
+  las 8 zonas básicas. Las 12 ranuras restantes solo se alcanzan por la barra
+  de acción (sección 6.2).
+- **Caja `ZONAS`:** eliminada del diagrama de la sección 6. Las zonas son
+  estados de primer nivel.
+- **Añadidos al FSM de ventana:** `FULLSCREEN` y retorno al estado previo;
+  `MAXIMIZED → FLOATING` y `MINIMIZED → FLOATING` por restaurar; reserva de
+  ranura al minimizar desde zona/maximizado.
+- **Intercambio por defecto (swap):** antes el swap solo estaba contemplado en
+  R4 para `snapTo` con una ventana origen `S0`; ahora toda transición directa
+  con destino ocupado intercambia ventanas por defecto sin modificador, tiene
+  prioridad sobre la transición normal (p. ej. `TR ↔ BR` con `Super+↓/↑` en
+  lugar de ir a `RIGHT`) y aplica a todos los pares/direcciones equivalentes
+  (secciones 6.4 y R15).
+- **Redimensionado con adyacentes:** añadido `Super+Shift+flecha` como flujo
+  que sí exige modificador extra. Mueve el borde del foco y encoge/expande
+  vecinos adyacentes de forma local, con `rect` efectivo y `resized: true`
+  (sección 6.5 y R16); antes no existía modelo de redimensionado.
+- **Redimensionado con ratón en tiling:** añadido soporte de
+  `Super+clic izquierdo` + arrastrar de Plasma/KWin sobre ventanas `ZONED`
+  (sección 6.6, R17), afectando foco y vecinos en tiempo real, sin entrar en
+  `DRAG_*`; en `FLOATING` se mantiene el comportamiento nativo.
+- **Decisión tras acoplar y menú de huecos:** antes `POST_SNAP` solo abría
+  Snap Assist con `hay zonas vacías && candidatas`; ahora se evalúa la sección
+  5.5: ventana única → buscador de Plasma (KRunner), varias ventanas → menú de
+  huecos (`ASSIST`) con o sin candidatas si hay zonas vacías. Añadida `R18` y
+  la clave `finderOnAlone`; el resto de flujos (maximizado, fullscreen,
+  minimizado, swap, restauración y resize) no dispara la decisión.
+- **Confirmación de la decisión tras acoplar:** se cierra la validación
+  pendiente: «buscador de Plasma» es KRunner, «menú de gaps» es el menú de
+  huecos (`ASSIST`), el conteo abarca solo el escritorio actual y el mismo
+  monitor, y la decisión se dispara únicamente en el primer acople
+  (`FLOATING`/`MAXIMIZED` → `ZONED`).
+
+## 12. Preguntas abiertas / pendientes de confirmación
+
+1. Validar las transiciones añadidas `MAXIMIZED → FLOATING: restaurar`,
+   `MINIMIZED → FLOATING: restaurar`, el retorno de `FULLSCREEN` y la reserva
+   de ranura al minimizar desde zona/maximizado.
+2. Validar el caso de destino subdividido en varias ventanas (p. ej. `RIGHT`
+   ocupado por `TR` + `BR` al pedir el intercambio contra una ventana en
+   `LEFT`): el SRS deja el fallback R4 (evict/rechazo) salvo dirección
+   unívoca; confirmar si se desea otra política.
+3. Validar la convención de redimensionado: la flecha indica la dirección en
+   la que crece el foco, el borde se desplaza en pasos de `resizeStep` y para
+   devolver espacio se expande el vecino en sentido contrario; confirmar si se
+   desea también un comando explícito de encoger o un paso distinto.
+4. Confirmar el gesto exacto de resize en Plasma/KWin de este entorno
+   (`Super+clic izquierdo` + arrastrar; si además está configurado
+   `Super+clic derecho`, R17 debe cubrir ambos) y si se redimensiona desde
+   cualquier punto de la ventana o solo desde bordes/esquinas.
+5. Confirmar si se desea `--replace-old` para deshabilitar el plugin antiguo
+   `win11-snap-overlay` durante la instalación (conflicto de `Meta+Z`).
+6. Validar este SRS antes de implementar `main.qml`.
+7. Añadir remoto/autenticación `gh` cuando exista para publicar la rama y abrir
+   Pull Request.

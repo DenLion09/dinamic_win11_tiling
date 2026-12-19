@@ -17,6 +17,8 @@ const exported = [
     "zoneOccupied", "emptyZones", "occupiesAnyZone", "isReservedMinimized",
     "postSnapDecision", "normalizeSlot", "assignmentOf", "minFrameOf",
     "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
+    "slotState", "layoutZoneForSlot", "planTransition",
+    "assignmentRect", "planResize", "mouseResizeEdges", "mouseResizeDeltas",
     "clampNumber", "boolValue"
 ];
 
@@ -459,6 +461,392 @@ test("postSnapDecision picks KRunner alone, gaps menu with more windows, never w
     // The snapped window is counted even if the caller omits it from the list.
     assert.equal(Logic.postSnapDecision(W, [win(X, { desktopId: "d2" })], empty, base, true), "finder");
     assert.equal(Logic.postSnapDecision(W, [], empty, base, true), "finder");
+});
+
+test("slotState and layoutZoneForSlot map canonical slots to states and layouts", () => {
+    assert.equal(Logic.slotState(Logic.slotOf(0, "left")), "LEFT");
+    assert.equal(Logic.slotState(Logic.slotOf(0, "right")), "RIGHT");
+    assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf("rows"), "top")), "TOP");
+    assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf("rows"), "bottom")), "BOTTOM");
+    for (const [layout, zone, state] of [
+        ["quarters", "topLeft", "TL"], ["quarters", "topRight", "TR"],
+        ["quarters", "bottomLeft", "BL"], ["quarters", "bottomRight", "BR"]
+    ]) {
+        assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf(layout), zone)), state);
+    }
+    // Non-basic slots (only through the action bar) have no basic state.
+    for (const [layout, zone] of [["thirds", "left"], ["focus", "center"], ["leftWide", "left"]]) {
+        assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf(layout), zone)), null);
+    }
+    assert.equal(Logic.slotState("0,0,0,0"), null);
+
+    assert.deepEqual(Logic.layoutZoneForSlot(Logic.slotAt(0, 0, 6, 12)),
+        { layout: Logic.layoutIndexOf("halves"), zone: "left" });
+    assert.deepEqual(Logic.layoutZoneForSlot(Logic.slotAt(6, 0, 6, 6)),
+        { layout: Logic.layoutIndexOf("quarters"), zone: "topRight" });
+    assert.deepEqual(Logic.layoutZoneForSlot(Logic.slotAt(0, 0, 12, 6)),
+        { layout: Logic.layoutIndexOf("rows"), zone: "top" });
+    assert.equal(Logic.layoutZoneForSlot(null), null);
+});
+
+const transitionTable = {
+    FLOATING:  { left: "Lhalf", right: "Rhalf", up: "@MAXIMIZED", down: "@MINIMIZED" },
+    MAXIMIZED: { left: "Lhalf", right: "Rhalf", up: "Top", down: "@FLOATING" },
+    LEFT:      { left: null, right: "Rhalf", up: "TL", down: "BL" },
+    RIGHT:     { left: "Lhalf", right: null, up: "TR", down: "BR" },
+    TOP:       { left: "TL", right: "TR", up: "@MAXIMIZED", down: "Bottom" },
+    BOTTOM:    { left: "BL", right: "BR", up: "Top", down: "@FLOATING" },
+    TL:        { left: "Lhalf", right: "TR", up: "Top", down: "BL" },
+    TR:        { left: "TL", right: "Rhalf", up: "Top", down: "BR" },
+    BL:        { left: "Lhalf", right: "BR", up: "TL", down: "Bottom" },
+    BR:        { left: "BL", right: "Rhalf", up: "TR", down: "Bottom" },
+    CUSTOM:    { left: null, right: null, up: "@MAXIMIZED", down: "@FLOATING" }
+};
+const stateSlotId = {
+    LEFT: "Lhalf", RIGHT: "Rhalf", TOP: "Top", BOTTOM: "Bottom",
+    TL: "TL", TR: "TR", BL: "BL", BR: "BR"
+};
+
+test("the directional transition table matches section 6.1 for every state and direction", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" };
+    for (const [state, row] of Object.entries(transitionTable)) {
+        for (const dir of ["left", "right", "up", "down"]) {
+            const expected = row[dir];
+            const label = `${state} ${dir}`;
+            if (state === "FLOATING") {
+                // No assignment: floating transitions.
+                const plan = Logic.planTransition([], W, dir, state, null, a, 0);
+                if (expected === "@MAXIMIZED") assert.equal(plan.type, "maximize", label);
+                else if (expected === "@MINIMIZED") assert.equal(plan.type, "minimize", label);
+                else assert.equal(plan.moves[0].slot.id, expected, label);
+                continue;
+            }
+            let list;
+            if (state === "MAXIMIZED") {
+                const suspended = assignment(W, "Lhalf", { suspended: true, lastSlot: Logic.slotAt(0, 0, 6, 12) });
+                list = [suspended];
+            } else if (state === "CUSTOM") {
+                list = [assignment(W, "Lthird")];
+            } else {
+                list = [assignment(W, stateSlotId[state])];
+            }
+            const plan = Logic.planTransition(list, W, dir, state, null, a, 0);
+            if (expected === null) {
+                assert.equal(plan.type, "noop", label);
+                assert.equal(plan.reason, "noTransition", label);
+            } else if (expected === "@MAXIMIZED") {
+                assert.equal(plan.type, "maximize", label);
+            } else if (expected === "@FLOATING") {
+                assert.equal(plan.type, "unsnap", label);
+            } else {
+                assert.equal(plan.type, "assign", label);
+                assert.equal(plan.moves[0].slot.id, expected, label);
+                assert.equal(plan.targetSlot.id, expected, label);
+                assert.equal(plan.from, state, label);
+            }
+        }
+    }
+    // Unknown direction or state.
+    assert.deepEqual(Logic.planTransition([], W, "sideways", "FLOATING", null, a, 0),
+        { type: "noop", reason: "direction" });
+    assert.deepEqual(Logic.planTransition([], W, "left", "NOPE", null, a, 0),
+        { type: "noop", reason: "state" });
+    // A minimized reservation is not transitionable.
+    const reserved = assignment(W, "Lhalf", { reservedMinimized: true });
+    assert.deepEqual(Logic.planTransition([reserved], W, "right", null, null, a, 0),
+        { type: "noop", reason: "minimized" });
+    // State is derived from the assignment when omitted; slot objects work too.
+    const inTR = assignment(W, "TR");
+    assert.equal(Logic.planTransition([inTR], W, "down", null, null, a, 0).moves[0].slot.id, "BR");
+    assert.equal(Logic.planTransition([inTR], W, "down", inTR.slot, null, a, 0).moves[0].slot.id, "BR");
+    assert.equal(Logic.planTransition([], W, "down", null, null, a, 0).type, "minimize");
+});
+
+test("transitions swap 1-to-1 by default on an occupied destination (TR <-> BR)", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const w = assignment(W, "TR", { restoreRect: { x: 1, y: 2, width: 300, height: 200 } });
+    const x = assignment(X, "BR");
+    const down = Logic.planTransition([w, x], W, "down", null, null, a, 0);
+    assert.equal(down.type, "swap");
+    assert.deepEqual(down.moves.map((m) => [m.window.name, m.slot.id]), [["W", "BR"], ["X", "TR"]]);
+    assert.equal(w.restoreRect.x, 1);
+    assert.equal(w.slot.id, "TR");
+    const up = Logic.planTransition([x, w], X, "up", null, null, a, 0);
+    assert.equal(up.type, "swap");
+    assert.deepEqual(up.moves.map((m) => [m.window.name, m.slot.id]), [["X", "TR"], ["W", "BR"]]);
+});
+
+test("transitions perform the 1-to-N block swap and fall back to evict", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    const w = assignment(W, "Lhalf");
+    const tr = assignment(X, "TR");
+    const br = assignment(Y, "BR");
+    const plan = Logic.planTransition([w, tr, br], W, "right", null, null, a, 0);
+    assert.equal(plan.type, "blockSwap");
+    assert.deepEqual(plan.moves.map((m) => [m.window.name, m.slot.id]),
+        [["W", "Rhalf"], ["X", "TL"], ["Y", "BL"]]);
+
+    const w2 = assignment(W, "Rhalf");
+    const tl = assignment(X, "TL");
+    const bl = assignment(Y, "BL");
+    const back = Logic.planTransition([w2, tl, bl], W, "left", null, null, a, 0);
+    assert.equal(back.type, "blockSwap");
+    assert.deepEqual(back.moves.map((m) => [m.window.name, m.slot.id]),
+        [["W", "Lhalf"], ["X", "TR"], ["Y", "BR"]]);
+
+    // A resized occupant prevents the block swap: R4 fallback evicts.
+    const brResized = assignment(Y, "BR", { resized: true, rect: { x: 970, y: 540, width: 900, height: 500 } });
+    const ev = Logic.planTransition([assignment(W, "Lhalf"), assignment(X, "TR"), brResized],
+        W, "right", null, null, a, 0);
+    assert.equal(ev.type, "evict");
+    assert.equal(ev.evicted.length, 2);
+});
+
+test("transitions from MAXIMIZED snap or restore and evict occupied targets", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const suspended = assignment(W, "Lhalf", { suspended: true, lastSlot: Logic.slotAt(0, 0, 6, 12) });
+    const right = Logic.planTransition([suspended], W, "right", "MAXIMIZED", null, a, 0);
+    assert.equal(right.type, "assign");
+    assert.equal(right.previous, suspended);
+    const down = Logic.planTransition([suspended], W, "down", "MAXIMIZED", null, a, 0);
+    assert.deepEqual(down, { type: "unsnap", window: W, from: "MAXIMIZED" });
+
+    // Occupied destination from MAXIMIZED: no S0 swap, R4 evict.
+    const x = assignment(X, "Rhalf");
+    const occupied = Logic.planTransition([suspended, x], W, "right", "MAXIMIZED", null, a, 0);
+    assert.equal(occupied.type, "evict");
+    assert.deepEqual(occupied.evicted, [x]);
+    // A maximized floating window (no assignment) snaps as a fresh assign.
+    const fresh = Logic.planTransition([], W, "left", "MAXIMIZED", null, a, 0);
+    assert.equal(fresh.type, "assign");
+    assert.equal(fresh.moves[0].slot.id, "Lhalf");
+});
+
+test("assignmentRect uses the custom rect when resized and the slot rect otherwise", () => {
+    const a = area(0, 0, 1920, 1080);
+    const plain = assignment({ name: "W" }, "Lhalf");
+    assert.deepEqual(Logic.assignmentRect(plain, a, 0), { x: 0, y: 0, width: 960, height: 1080 });
+    assert.deepEqual(Logic.assignmentRect(plain, a, 8), { x: 8, y: 8, width: 944, height: 1064 });
+    const custom = assignment({ name: "W" }, "Lhalf", { resized: true, rect: { x: 10, y: 20, width: 700, height: 500 } });
+    assert.deepEqual(Logic.assignmentRect(custom, a, 8), { x: 10, y: 20, width: 700, height: 500 });
+    assert.equal(Logic.assignmentRect(null, a, 0), null);
+});
+
+test("planResize grows a window into free space and clamps to the screen edge", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" };
+    const w = assignment(W, "TL");
+    const p = Logic.planResize([w], W, { right: 100 }, null, a, 0);
+    assert.equal(p.type, "resize");
+    assert.equal(p.limited, false);
+    assert.deepEqual(p.rects, [{ window: W, rect: { x: 0, y: 0, width: 1060, height: 540 } }]);
+    assert.equal(p.rects[0].window, W);
+    assert.equal(p.applied.right, 100);
+    assert.equal(p.focusedRect.width, 1060);
+    // Source assignment untouched (pure).
+    assert.equal(w.rect, null);
+    assert.equal(w.resized, false);
+
+    // Screen edge: LEFT (960 wide) can only grow 960.
+    const p2 = Logic.planResize([assignment(W, "Lhalf")], W, { right: 2000 }, null, a, 0);
+    assert.equal(p2.type, "resize");
+    assert.equal(p2.applied.right, 960);
+    assert.equal(p2.limited, true);
+    assert.deepEqual(p2.reasons, [{ edge: "right", reason: "screen", windows: [] }]);
+    assert.deepEqual(p2.focusedRect, { x: 0, y: 0, width: 1920, height: 1080 });
+
+    // Blocked against the left screen edge: limited with applied 0.
+    const pLeft = Logic.planResize([assignment(W, "Lhalf")], W, { left: 50 }, null, a, 0);
+    assert.equal(pLeft.type, "noop");
+    assert.equal(pLeft.applied.left, 0);
+    assert.equal(pLeft.limited, true);
+    assert.deepEqual(pLeft.reasons, [{ edge: "left", reason: "screen", windows: [] }]);
+});
+
+test("planResize pushes one or several adjacent windows and stops at their minFrame", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    const mf = { width: 900, height: 100 };
+
+    const w = assignment(W, "Rhalf");
+    const x = assignment(X, "Lhalf");
+    const p = Logic.planResize([w, x], W, { left: 100 }, mf, a, 0);
+    // X can only give 60 px before its minFrame: requested 100 is clipped.
+    assert.equal(p.type, "resize");
+    assert.equal(p.limited, true);
+    assert.deepEqual(p.rects, [
+        { window: W, rect: { x: 900, y: 0, width: 1020, height: 1080 } },
+        { window: X, rect: { x: 0, y: 0, width: 900, height: 1080 } }
+    ]);
+    assert.equal(p.applied.left, 60);
+    assert.deepEqual(p.reasons, [{ edge: "left", reason: "minFrame", windows: [X] }]);
+
+    // LEFT against two stacked windows on the right: both cede equally.
+    const wL = assignment(W, "Lhalf");
+    const tr = assignment(X, "TR");
+    const br = assignment(Y, "BR");
+    const p2 = Logic.planResize([wL, tr, br], W, { right: 50 }, mf, a, 0);
+    assert.equal(p2.type, "resize");
+    assert.equal(p2.limited, false);
+    assert.deepEqual(p2.rects.map((e) => [e.window.name, e.rect]), [
+        ["W", { x: 0, y: 0, width: 1010, height: 1080 }],
+        ["X", { x: 1010, y: 0, width: 910, height: 540 }],
+        ["Y", { x: 1010, y: 540, width: 910, height: 540 }]
+    ]);
+    // Both neighbours hit minFrame 900 at the same time.
+    const p3 = Logic.planResize([wL, tr, br], W, { right: 100 }, mf, a, 0);
+    assert.equal(p3.applied.right, 60);
+    assert.equal(p3.limited, true);
+    assert.deepEqual(p3.reasons, [{ edge: "right", reason: "minFrame", windows: [X, Y] }]);
+    assert.equal(p3.focusedRect.width, 1020);
+    assert.deepEqual(p3.rects.slice(1).map((e) => e.rect.width), [900, 900]);
+});
+
+test("planResize keeps snapGap between windows and stops at the minimum separation", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const w = assignment(W, "Lhalf");
+    const x = assignment(X, "Rhalf");
+    // gap 8: window rects are inset 8 px, so adjacent windows are 16 px apart.
+    assert.deepEqual(Logic.assignmentRect(w, a, 8), { x: 8, y: 8, width: 944, height: 1064 });
+    assert.deepEqual(Logic.assignmentRect(x, a, 8), { x: 968, y: 8, width: 944, height: 1064 });
+    const p = Logic.planResize([w, x], W, { right: 100 }, { width: 800, height: 100 }, a, 8);
+    assert.equal(p.type, "resize");
+    assert.equal(p.applied.right, 100);
+    assert.deepEqual(p.rects[1].rect, { x: 1068, y: 8, width: 844, height: 1064 });
+    // Separation stays exactly 2 * gap.
+    assert.equal(p.rects[1].rect.x - (p.rects[0].rect.x + p.rects[0].rect.width), 16);
+
+    // A non-touching window beyond a free gap caps the growth preserving gap.
+    const customX = assignment(X, "Rhalf", { resized: true, rect: { x: 1100, y: 8, width: 100, height: 200 } });
+    const pGap = Logic.planResize([w, customX], W, { right: 300 }, null, a, 8);
+    assert.equal(pGap.applied.right, 132);
+    assert.equal(pGap.limited, true);
+    assert.deepEqual(pGap.reasons, [{ edge: "right", reason: "gap", windows: [X] }]);
+    assert.equal(1100 - (pGap.rects[0].rect.x + pGap.rects[0].rect.width), 16);
+});
+
+test("planResize shrinks the focus when the delta is negative and stops at its minFrame", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const w = assignment(W, "Lhalf");
+    const x = assignment(X, "Rhalf");
+    const p = Logic.planResize([w, x], W, { right: -100 }, { width: 1, height: 1 }, a, 0);
+    assert.equal(p.type, "resize");
+    assert.equal(p.applied.right, -100);
+    assert.deepEqual(p.rects, [
+        { window: W, rect: { x: 0, y: 0, width: 860, height: 1080 } },
+        { window: X, rect: { x: 860, y: 0, width: 1060, height: 1080 } }
+    ]);
+    // Focus minFrame is 900 wide: only -60 is possible.
+    const p2 = Logic.planResize([assignment(W, "Lhalf"), assignment(X, "Rhalf")], W,
+        { right: -200 }, { width: 900, height: 100 }, a, 0);
+    assert.equal(p2.applied.right, -60);
+    assert.equal(p2.limited, true);
+    assert.deepEqual(p2.reasons, [{ edge: "right", reason: "minFrame", windows: [W] }]);
+    assert.equal(p2.focusedRect.width, 900);
+    assert.equal(p2.rects[1].rect.width, 1020);
+});
+
+test("planResize supports corner drags (two axes) and ignores suspended or other-scope windows", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    const p = Logic.planResize([
+        assignment(W, "TL"), assignment(X, "TR"), assignment(Y, "BL")
+    ], W, { right: 100, down: 100 }, null, a, 0);
+    assert.equal(p.type, "resize");
+    assert.equal(p.limited, false);
+    assert.deepEqual(p.rects, [
+        { window: W, rect: { x: 0, y: 0, width: 1060, height: 640 } },
+        { window: X, rect: { x: 1060, y: 0, width: 860, height: 540 } },
+        { window: Y, rect: { x: 0, y: 640, width: 960, height: 440 } }
+    ]);
+
+    // Suspended / minimized-reservation / other-screen windows do not constrain.
+    const suspended = assignment(X, "Rhalf", { suspended: true });
+    const reserved = assignment(Y, "Rhalf", { reservedMinimized: true });
+    const other = assignment(Y, "Rhalf", { screenName: "HDMI-1" });
+    const w = assignment(W, "Lhalf", { screenName: "eDP-1" });
+    const px = Logic.planResize([w, suspended, reserved, other], W, { right: 100 }, null, a, 0);
+    assert.equal(px.type, "resize");
+    assert.equal(px.limited, false);
+    assert.equal(px.focusedRect.width, 1060);
+    assert.deepEqual(px.rects.map((e) => e.window), [W]);
+
+    // Delta zero is a no-op; unassigned windows too.
+    const zero = Logic.planResize([w], W, {}, null, a, 0);
+    assert.equal(zero.type, "noop");
+    assert.equal(zero.limited, false);
+    const floating = Logic.planResize([w], X, { right: 50 }, null, a, 0);
+    assert.equal(floating.type, "noop");
+    assert.equal(floating.reason, "floating");
+    // A fully blocked step reports limited with applied 0 and no rect changes.
+    const blocked = Logic.planResize([assignment(W, "Lhalf"), assignment(X, "Rhalf")], W,
+        { right: 50 }, { width: 960, height: 1 }, a, 0);
+    assert.equal(blocked.type, "noop");
+    assert.equal(blocked.limited, true);
+    assert.equal(blocked.applied.right, 0);
+    assert.deepEqual(blocked.rects, []);
+    assert.deepEqual(blocked.reasons, [{ edge: "right", reason: "minFrame", windows: [X] }]);
+});
+
+test("mouseResizeEdges mirrors KWin gravity thirds/halves and mouseResizeDeltas maps signs", () => {
+    const r = { x: 100, y: 50, width: 900, height: 600 };
+    // Top band (y < 1/3): thirds horizontally.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 200, y: 100 }), ["left", "up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 500, y: 100 }), ["up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 800, y: 100 }), ["right", "up"]);
+    // Bottom band (y >= 2/3): thirds horizontally.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 200, y: 600 }), ["left", "down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 500, y: 600 }), ["down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 800, y: 600 }), ["right", "down"]);
+    // Middle band: halves horizontally.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 300, y: 350 }), ["left"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 700, y: 350 }), ["right"]);
+    // Boundaries: w/3 is not left, 2w/3 is right, w/2 in the middle band
+    // is right, and h/3 is still the middle band.
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 400, y: 100 }), ["up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 700, y: 100 }), ["right", "up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 550, y: 350 }), ["right"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 400, y: 250 }), ["left"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 700, y: 450 }), ["right", "down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 100, y: 50 }), ["left", "up"]);
+    assert.deepEqual(Logic.mouseResizeEdges(r, { x: 999, y: 649 }), ["right", "down"]);
+    assert.deepEqual(Logic.mouseResizeEdges(null, { x: 0, y: 0 }), []);
+    assert.deepEqual(Logic.mouseResizeEdges({ x: 0, y: 0, width: 0, height: 10 }, { x: 0, y: 0 }), []);
+
+    // Pointer deltas: moving right grows right or shrinks left.
+    assert.deepEqual(Logic.mouseResizeDeltas(["right"], 40, 10), { left: 0, right: 40, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["left"], 40, 10), { left: -40, right: 0, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["left"], -40, 0), { left: 40, right: 0, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["up"], 0, -30), { left: 0, right: 0, up: 30, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["down"], 0, 30), { left: 0, right: 0, up: 0, down: 30 });
+    assert.deepEqual(Logic.mouseResizeDeltas(["right", "up"], 25, -15),
+        { left: 0, right: 25, up: 15, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas([], 10, 10), { left: 0, right: 0, up: 0, down: 0 });
+    assert.deepEqual(Logic.mouseResizeDeltas(null, 10, 10), { left: 0, right: 0, up: 0, down: 0 });
+
+    // End-to-end: dragging the bottom-right quadrant right/down grows the
+    // focus and shrinks only the neighbours that touch those edges.
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const list = [assignment(W, "Lhalf"), assignment(X, "TR")];
+    const edges = Logic.mouseResizeEdges(Logic.assignmentRect(list[0], a, 0),
+        { x: 800, y: 900 });
+    assert.deepEqual(edges, ["right", "down"]);
+    const deltas = Logic.mouseResizeDeltas(edges, 100, 50);
+    const plan = Logic.planResize(list, W, deltas, null, a, 0);
+    assert.equal(plan.type, "resize");
+    assert.equal(plan.limited, true);
+    assert.deepEqual(plan.reasons, [{ edge: "down", reason: "screen", windows: [] }]);
+    assert.deepEqual(plan.rects.map((e) => [e.window.name, e.rect]), [
+        ["W", { x: 0, y: 0, width: 1060, height: 1080 }],
+        ["X", { x: 1060, y: 0, width: 860, height: 540 }]
+    ]);
 });
 
 test("clampNumber and boolValue coerce config values safely", () => {

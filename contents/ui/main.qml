@@ -25,7 +25,10 @@ PlasmaCore.Dialog {
     location: PlasmaCore.Types.Desktop
     flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint
     hideOnWindowDeactivate: false
-    outputOnly: true
+    // Plasma 6.3 maps outputOnly=true to Qt::WindowTransparentForInput on
+    // Wayland: the picker would draw but every click would pass through to
+    // the window underneath. The selector must receive mouse clicks.
+    outputOnly: false
 
     // ------------------------------------------------------------------
     // Configuration (kwinrc, via KWin.readConfig)
@@ -90,6 +93,22 @@ PlasmaCore.Dialog {
         { key: "7", seq: "7" }
     ]
 
+    // Super+arrow directional transitions (section 6.1).
+    readonly property var transitionKeys: [
+        { key: "left",  seq: "Meta+Left",  label: "←" },
+        { key: "right", seq: "Meta+Right", label: "→" },
+        { key: "up",    seq: "Meta+Up",    label: "↑" },
+        { key: "down",  seq: "Meta+Down",  label: "↓" }
+    ]
+
+    // Super+Shift+arrow tiling resize (section 6.5).
+    readonly property var resizeKeys: [
+        { key: "left",  seq: "Meta+Shift+Left",  label: "←" },
+        { key: "right", seq: "Meta+Shift+Right", label: "→" },
+        { key: "up",    seq: "Meta+Shift+Up",    label: "↑" },
+        { key: "down",  seq: "Meta+Shift+Down",  label: "↓" }
+    ]
+
     // ------------------------------------------------------------------
     // UI FSM state
     // ------------------------------------------------------------------
@@ -125,6 +144,7 @@ PlasmaCore.Dialog {
 
     // Window registry and pending geometry passes.
     property var knownWindows: []
+    property var signalBindings: []
     property var pendingWrites: []
     property var assignments: []
 
@@ -135,6 +155,13 @@ PlasmaCore.Dialog {
     property var assistPlaced: []
     property var assistExcluded: []
     property var assistScreen: null
+
+    // Transient limit hint (section 6.5) and mouse tiling resize session
+    // (section 6.6). Neither belongs to the UI FSM.
+    property var limitHint: null
+    readonly property bool limitHintVisible: limitHint !== null
+    property var resizeSession: null
+    readonly property bool resizeActive: resizeSession !== null
 
     readonly property int assistCardW: 140
     readonly property int assistCardH: 100
@@ -188,11 +215,36 @@ PlasmaCore.Dialog {
         try {
             if (obj && obj[name] && obj[name].connect) {
                 obj[name].connect(handler)
+                signalBindings = signalBindings.concat([{ obj: obj, name: name, handler: handler }])
                 return true
             }
         } catch (e) {
         }
         return false
+    }
+
+    function disconnectSignal(binding) {
+        try {
+            if (binding && binding.obj && binding.obj[binding.name]
+                    && binding.obj[binding.name].disconnect) {
+                binding.obj[binding.name].disconnect(binding.handler)
+            }
+        } catch (e) {
+        }
+    }
+
+    function disconnectWindow(window) {
+        if (!window || signalBindings.length === 0) return
+        var keep = []
+        for (var i = 0; i < signalBindings.length; i++) {
+            var b = signalBindings[i]
+            if (b.obj === window) {
+                disconnectSignal(b)
+            } else {
+                keep.push(b)
+            }
+        }
+        signalBindings = keep
     }
 
     function plainRect(r) {
@@ -462,22 +514,33 @@ PlasmaCore.Dialog {
         if (knownWindows.indexOf(window) >= 0) return
         knownWindows = knownWindows.concat([window])
         connectSignal(window, "interactiveMoveResizeStarted", function () {
+            if (!root) return
             if (window.move && window.resizeable) {
                 root.dispatch("moveStarted", { window: window })
             } else if (!window.move) {
                 root.dispatch("resizeStarted", { window: window })
             }
         })
+        connectSignal(window, "interactiveMoveResizeStepped", function (geometry) {
+            if (!root) return
+            if (root.resizeSession && root.resizeSession.window === window) {
+                root.dispatch("resizeTick", { window: window })
+            }
+        })
         connectSignal(window, "interactiveMoveResizeFinished", function () {
+            if (!root) return
             root.dispatch("moveFinished", { window: window })
         })
         connectSignal(window, "minimizedChanged", function () {
+            if (!root) return
             root.onWindowMinimizedChanged(window)
         })
         connectSignal(window, "maximizedAboutToChange", function (mode) {
+            if (!root) return
             root.onWindowSuspendedChanged(window, mode !== 0 || window.fullScreen)
         })
         connectSignal(window, "fullScreenChanged", function () {
+            if (!root) return
             root.onWindowSuspendedChanged(window, window.maximizeMode !== 0 || window.fullScreen)
         })
     }
@@ -767,6 +830,7 @@ PlasmaCore.Dialog {
 
     function onMoveStarted(window) {
         if (!window || window.deleted) return
+        clearLimitHint()
         if (pickerVisible) closePicker()
         if (assistOpen) closeAssist()
         if (uiState === "POST_SNAP") {
@@ -860,6 +924,7 @@ PlasmaCore.Dialog {
     }
 
     function onResizeStarted(window) {
+        clearLimitHint()
         if (pickerVisible) closePicker()
         if (assistOpen) closeAssist()
         if (uiState === "POST_SNAP") {
@@ -870,6 +935,7 @@ PlasmaCore.Dialog {
         hoverDwellTimer.stop()
         if (window) cancelPending(window)
         if (uiState !== "IDLE") uiState = "IDLE"
+        startResizeSession(window)
     }
 
     // ------------------------------------------------------------------
@@ -1120,6 +1186,8 @@ PlasmaCore.Dialog {
     // Environment changes
     // ------------------------------------------------------------------
     function onWindowRemoved(window) {
+        if (resizeActive) cancelResizeSession(window)
+        disconnectWindow(window)
         knownWindows = knownWindows.filter(function (w) { return w !== window })
         removeAssignment(window)
         if (dragWindow === window) {
@@ -1149,6 +1217,7 @@ PlasmaCore.Dialog {
     }
 
     function onWindowActivated(window) {
+        clearLimitHint()
         if (assistOpen) {
             if (lastSnap && window === lastSnap.window) return
             if (assistPlaced.indexOf(window) >= 0) return
@@ -1161,6 +1230,8 @@ PlasmaCore.Dialog {
     }
 
     function onEnvironmentChanged() {
+        clearLimitHint()
+        if (resizeActive) cancelResizeSession(null)
         if (dragVisible) {
             retargetDrag()
             uiState = "DRAG_RETRACTED"
@@ -1178,6 +1249,7 @@ PlasmaCore.Dialog {
 
     function onConfigChanged() {
         configRevision++
+        if (!mouseResizeEnabled && resizeActive) cancelResizeSession(null)
         if (!snapAssist && assistOpen) closeAssist()
         if (!snapAssist && uiState === "POST_SNAP") {
             settleTimer.stop()
@@ -1190,6 +1262,428 @@ PlasmaCore.Dialog {
             uiState = "IDLE"
         }
         if (pickerVisible) Qt.callLater(function () { root.syncDialogSize() })
+    }
+
+    // ------------------------------------------------------------------
+    // Limit hint (section 6.5 / R16 / R17)
+    // ------------------------------------------------------------------
+    function clearLimitHint() {
+        if (limitHint !== null) limitHint = null
+        limitHintTimer.stop()
+    }
+
+    function limitMessage(reason) {
+        return reason === "screen" ? "Límite de pantalla"
+            : reason === "gap" ? "Separación mínima"
+            : "Tamaño mínimo"
+    }
+
+    function oppositeEdge(edge) {
+        return edge === "left" ? "right" : edge === "right" ? "left"
+            : edge === "up" ? "down" : "up"
+    }
+
+    function showLimitHint(plan, focusWindow, area) {
+        if (!plan || !plan.limited || !plan.reasons || plan.reasons.length === 0
+                || !plan.focusedRect || !area) {
+            clearLimitHint()
+            return
+        }
+        var rect = { x: plan.focusedRect.x, y: plan.focusedRect.y,
+            width: plan.focusedRect.width, height: plan.focusedRect.height }
+        var entries = []
+        var message = ""
+        for (var i = 0; i < plan.reasons.length; i++) {
+            var r = plan.reasons[i]
+            var neighbors = []
+            var wins = r.windows || []
+            for (var j = 0; j < wins.length; j++) {
+                if (wins[j] === focusWindow) continue
+                var na = Logic.assignmentOf(assignments, wins[j])
+                if (!na) continue
+                var nr = Logic.assignmentRect(na, area, snapGap)
+                if (nr) neighbors.push({ rect: nr, edge: oppositeEdge(r.edge) })
+            }
+            entries.push({ edge: r.edge, rect: rect, neighbors: neighbors, reason: r.reason })
+            if (message === "") message = limitMessage(r.reason)
+        }
+        var signature = JSON.stringify({ message: message, entries: entries })
+        if (limitHint !== null && limitHint.signature === signature) {
+            limitHintTimer.restart()
+            return
+        }
+        limitHint = {
+            area: { x: area.x, y: area.y, width: area.width, height: area.height },
+            entries: entries,
+            message: message,
+            signature: signature
+        }
+        limitHintTimer.restart()
+    }
+
+    // ------------------------------------------------------------------
+    // Window transitions: Super+arrow (sections 6.1 / 6.4, R15)
+    // ------------------------------------------------------------------
+    function onTransition(direction) {
+        if (resizeActive) return
+        var w = Workspace.activeWindow
+        if (!w || w.deleted || !w.normalWindow || w.pid === -1 || !w.resizeable) return
+        if (w.minimized || w.fullScreen) return
+        if (dragVisible) return
+        clearLimitHint()
+        if (pickerVisible) closePicker()
+        if (assistOpen) closeAssist()
+        if (uiState === "POST_SNAP") {
+            settleTimer.stop()
+            lastSnap = null
+            uiState = "IDLE"
+        }
+        if (uiState === "HOVER_PENDING") {
+            hoverWindow = null
+            hoverDwellTimer.stop()
+            uiState = "IDLE"
+        }
+        pruneAssignments()
+        var a = Logic.assignmentOf(assignments, w)
+        var state = w.maximizeMode !== 0 ? "MAXIMIZED"
+            : (a && !a.suspended && !a.reservedMinimized
+                ? (Logic.slotState(a.slot) || "CUSTOM") : "FLOATING")
+        var screen = w.output || Workspace.screens[0]
+        var area = areaForScreen(screen)
+        var mf = function (win, slot) { return root.minFrameSize(win) }
+        var plan = Logic.planTransition(assignments, w, direction, state, mf, area, snapGap)
+        if (plan.type === "maximize") {
+            log("transition " + state + " " + direction + " -> maximize")
+            try { w.setMaximize(true, true) } catch (e) { log("maximize failed: " + e) }
+            return
+        }
+        if (plan.type === "minimize") {
+            log("transition " + state + " " + direction + " -> minimize")
+            try { w.minimized = true } catch (e) { log("minimize failed: " + e) }
+            return
+        }
+        if (plan.type === "unsnap") {
+            if (w.maximizeMode !== 0) {
+                var restore = a ? a.restoreRect : null
+                if (a) removeAssignment(w)
+                try { w.setMaximize(false, false) } catch (e) { log("restore failed: " + e) }
+                if (restore) {
+                    writeSnapGeometry(w, clampRectToArea(restore, area, minFrameSize(w)), 2)
+                }
+            } else if (a) {
+                unsnap(w)
+            }
+            log("transition " + state + " " + direction + " -> floating")
+            return
+        }
+        if (plan.type === "reject" || plan.type === "noop") {
+            log("transition noop " + state + " " + direction + " (" + (plan.reason || plan.type) + ")")
+            return
+        }
+        var lz = plan.targetSlot ? Logic.layoutZoneForSlot(plan.targetSlot) : null
+        if (!lz) return
+        var res = applySnap(w, lz.layout, lz.zone, { activate: true })
+        log("transition " + state + " " + direction + " -> " + plan.type + " (" + res + ")")
+    }
+
+    // ------------------------------------------------------------------
+    // Tiling resize: Super+Shift+arrow (section 6.5, R16)
+    // ------------------------------------------------------------------
+    function onResizeKey(direction) {
+        if (resizeActive) return
+        var w = Workspace.activeWindow
+        if (!w || w.deleted || !w.normalWindow || w.pid === -1 || !w.resizeable) return
+        if (w.minimized || w.fullScreen || w.maximizeMode !== 0) return
+        if (dragVisible) return
+        if (pickerVisible) closePicker()
+        if (assistOpen) closeAssist()
+        if (uiState === "POST_SNAP") {
+            settleTimer.stop()
+            lastSnap = null
+            uiState = "IDLE"
+        }
+        if (uiState === "HOVER_PENDING") {
+            hoverWindow = null
+            hoverDwellTimer.stop()
+            uiState = "IDLE"
+        }
+        pruneAssignments()
+        var a = Logic.assignmentOf(assignments, w)
+        if (!a || a.suspended || a.reservedMinimized) return
+        clearLimitHint()
+        var screen = w.output || Workspace.screens[0]
+        var area = areaForScreen(screen)
+        var step = (direction === "left" || direction === "right")
+            ? Math.max(1, Math.round(area.width * resizeStep / 100))
+            : Math.max(1, Math.round(area.height * resizeStep / 100))
+        var deltas = { left: 0, right: 0, up: 0, down: 0 }
+        deltas[direction] = step
+        var mf = function (win, slot) { return root.minFrameSize(win) }
+        var plan = Logic.planResize(assignments, w, deltas, mf, area, snapGap)
+        if (plan.type === "resize") {
+            for (var i = 0; i < plan.rects.length; i++) {
+                var item = plan.rects[i]
+                var ta = Logic.assignmentOf(assignments, item.window)
+                if (!ta) continue
+                ta.rect = { x: item.rect.x, y: item.rect.y,
+                    width: item.rect.width, height: item.rect.height }
+                ta.resized = true
+                writeSnapGeometry(item.window, item.rect)
+            }
+            assignments = assignments.slice()
+        }
+        if (plan.limited) {
+            showLimitHint(plan, w, area)
+        } else {
+            clearLimitHint()
+        }
+        log("resize key " + direction + " " + step + "px: " + plan.type
+            + (plan.limited ? " (limited)" : "") + " " + w.caption)
+    }
+
+    // ------------------------------------------------------------------
+    // Mouse tiling resize session (section 6.6, R17)
+    // ------------------------------------------------------------------
+    function writeResizeGeometry(window, rect) {
+        if (!window || window.deleted || !rect) return
+        try {
+            if (window.tile !== null && window.tile !== undefined) window.tile = null
+        } catch (e) {
+        }
+        try {
+            window.frameGeometry = Qt.rect(rect.x, rect.y, rect.width, rect.height)
+        } catch (e) {
+            log("resize geometry failed: " + e)
+        }
+    }
+
+    function restoreResizeLiveAssignments(session, skipWindow) {
+        for (var i = 0; i < session.live.length; i++) {
+            var lv = session.live[i]
+            if (!lv || lv.window === skipWindow) continue
+            var cur = Logic.assignmentOf(assignments, lv.window)
+            if (!cur) continue
+            cur.rect = lv.originalRect ? plainRect(lv.originalRect) : null
+            cur.resized = lv.originalResized
+        }
+    }
+
+    function startResizeSession(window) {
+        if (resizeSession) return
+        if (!mouseResizeEnabled) return
+        if (!window || window.deleted || !window.normalWindow || window.pid === -1
+                || !window.resizeable) return
+        if (window.minimized || window.fullScreen || window.maximizeMode !== 0) return
+        var focusAssignment = Logic.assignmentOf(assignments, window)
+        if (!focusAssignment || focusAssignment.suspended
+                || focusAssignment.reservedMinimized) return
+        var screen = window.output || screenAt(Workspace.cursorPos) || Workspace.screens[0]
+        if (!screen) return
+        var area = areaForScreen(screen)
+        var focusRect = Logic.assignmentRect(focusAssignment, area, snapGap)
+        if (!focusRect) return
+        var actualFocus = plainRect(window.frameGeometry)
+        var origin = Workspace.cursorPos
+        var edges = Logic.mouseResizeEdges(actualFocus, origin)
+        if (edges.length === 0) return
+
+        var snapshot = []
+        var live = []
+        var targets = []
+        for (var i = 0; i < assignments.length; i++) {
+            var item = assignments[i]
+            if (!item || !item.window || item.window.deleted) continue
+            if (item.screenName && focusAssignment.screenName
+                    && item.screenName !== focusAssignment.screenName) continue
+            if (item.desktopId !== null && item.desktopId !== undefined
+                    && focusAssignment.desktopId !== null && focusAssignment.desktopId !== undefined
+                    && String(item.desktopId) !== String(focusAssignment.desktopId)) continue
+            if (item.suspended || item.reservedMinimized || !item.slot) continue
+            var eff = Logic.assignmentRect(item, area, snapGap)
+            if (!eff) continue
+            snapshot.push({
+                window: item.window, slot: item.slot, rect: plainRect(eff), resized: true,
+                screenName: item.screenName, desktopId: item.desktopId,
+                suspended: false, reservedMinimized: false
+            })
+            live.push({
+                window: item.window,
+                originalRect: item.rect ? plainRect(item.rect) : null,
+                originalResized: !!item.resized,
+                effective: plainRect(eff)
+            })
+            targets.push(plainRect(eff))
+            cancelPending(item.window)
+        }
+        if (snapshot.length === 0) return
+        resizeSession = {
+            window: window,
+            screen: screen,
+            area: { x: area.x, y: area.y, width: area.width, height: area.height },
+            snapshot: snapshot,
+            live: live,
+            targets: targets,
+            origin: { x: origin.x, y: origin.y },
+            edges: edges,
+            initialFocusActual: actualFocus,
+            initialFocusEffective: plainRect(focusRect),
+            lastPlan: null,
+            lastFocusRect: plainRect(focusRect),
+            updating: false
+        }
+        log("resize session start " + window.caption + " edges=" + edges.join(","))
+    }
+
+    function onResizeTick(window) {
+        var s = resizeSession
+        if (!s) return
+        if (window && window !== s.window) return
+        if (s.updating) return
+        if (!s.window || s.window.deleted || !s.window.normalWindow
+                || s.window.minimized || s.window.fullScreen
+                || s.window.maximizeMode !== 0) {
+            cancelResizeSession(null)
+            return
+        }
+        var cursor = Workspace.cursorPos
+        var dx = cursor.x - s.origin.x
+        var dy = cursor.y - s.origin.y
+        var deltas = Logic.mouseResizeDeltas(s.edges, dx, dy)
+        var mf = function (win, slot) { return root.minFrameSize(win) }
+        var plan = Logic.planResize(s.snapshot, s.window, deltas, mf, s.area, snapGap)
+        if (plan.type === "noop" && plan.reason === "floating") {
+            cancelResizeSession(null)
+            return
+        }
+        var targets = []
+        var i
+        var j
+        for (i = 0; i < s.snapshot.length; i++) {
+            targets.push(plainRect(s.snapshot[i].rect))
+        }
+        for (i = 0; i < plan.rects.length; i++) {
+            var move = plan.rects[i]
+            for (j = 0; j < s.snapshot.length; j++) {
+                if (s.snapshot[j].window === move.window) {
+                    targets[j] = plainRect(move.rect)
+                    break
+                }
+            }
+        }
+        s.updating = true
+        var changed = false
+        var focusTarget = s.lastFocusRect
+        for (i = 0; i < s.snapshot.length; i++) {
+            var target = targets[i]
+            var prev = s.targets[i]
+            if (!prev || !Logic.rectsNearlyEqual(prev, target, 0.01)) {
+                writeResizeGeometry(s.snapshot[i].window, target)
+                s.targets[i] = plainRect(target)
+                changed = true
+                var lv = s.live[i]
+                var cur = Logic.assignmentOf(assignments, lv.window)
+                if (cur) {
+                    if (Logic.rectsNearlyEqual(target, lv.effective, 0.01)) {
+                        cur.rect = lv.originalRect ? plainRect(lv.originalRect) : null
+                        cur.resized = lv.originalResized
+                    } else {
+                        cur.rect = plainRect(target)
+                        cur.resized = true
+                    }
+                }
+            }
+            if (s.snapshot[i].window === s.window) {
+                focusTarget = target
+            }
+        }
+        if (changed) {
+            assignments = assignments.slice()
+        }
+        s.updating = false
+        s.lastPlan = plan
+        s.lastFocusRect = plainRect(focusTarget)
+        if (plan.limited) {
+            showLimitHint(plan, s.window, s.area)
+        } else {
+            clearLimitHint()
+        }
+    }
+
+    function cancelResizeSession(removedWindow) {
+        var s = resizeSession
+        if (!s) return
+        resizeSession = null
+        clearLimitHint()
+        for (var i = 0; i < s.snapshot.length; i++) {
+            var w = s.snapshot[i].window
+            if (!w || w === removedWindow || w.deleted) continue
+            var restore = s.snapshot[i].rect
+            if (w === s.window
+                    || !Logic.rectsNearlyEqual(s.targets[i], restore, 0.01)) {
+                writeResizeGeometry(w, restore)
+            }
+        }
+        restoreResizeLiveAssignments(s, removedWindow)
+        assignments = assignments.slice()
+        log("resize session cancelled")
+    }
+
+    function finishResizeSession() {
+        var s = resizeSession
+        if (!s) return
+        var w = s.window
+        var actual = (w && !w.deleted) ? plainRect(w.frameGeometry) : null
+        var cancelled = !w || w.deleted
+        if (!cancelled && actual && s.lastPlan && s.lastPlan.type === "resize"
+                && !Logic.rectsNearlyEqual(s.lastFocusRect, s.initialFocusActual, 2)
+                && Logic.rectsNearlyEqual(actual, s.initialFocusActual, 2)) {
+            cancelled = true
+        }
+        resizeSession = null
+        clearLimitHint()
+        var i
+        if (cancelled) {
+            for (i = 0; i < s.snapshot.length; i++) {
+                var cw = s.snapshot[i].window
+                if (!cw || cw.deleted) continue
+                if (cw === w
+                        || !Logic.rectsNearlyEqual(s.targets[i], s.snapshot[i].rect, 0.01)) {
+                    writeResizeGeometry(cw, s.snapshot[i].rect)
+                }
+            }
+            restoreResizeLiveAssignments(s, w && w.deleted ? w : null)
+            assignments = assignments.slice()
+            log("resize session cancelled (restored snapshot)")
+            return
+        }
+        var changed = false
+        for (i = 0; i < s.snapshot.length; i++) {
+            var target = s.targets[i]
+            var same = Logic.rectsNearlyEqual(target, s.snapshot[i].rect, 0.01)
+            var lv = s.live[i]
+            var win = s.snapshot[i].window
+            var cur = (lv && win && !win.deleted)
+                ? Logic.assignmentOf(assignments, win) : null
+            if (!same) {
+                if (win && !win.deleted) {
+                    writeSnapGeometry(win, target, 2)
+                }
+                if (cur) {
+                    cur.rect = plainRect(target)
+                    cur.resized = true
+                }
+                changed = true
+            } else if (cur) {
+                cur.rect = lv.originalRect ? plainRect(lv.originalRect) : null
+                cur.resized = lv.originalResized
+            }
+        }
+        if (changed) {
+            assignments = assignments.slice()
+            log("resize session committed " + w.caption)
+        } else {
+            log("resize session finished without changes")
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1224,6 +1718,15 @@ PlasmaCore.Dialog {
         case "shortcut":
             handleShortcut()
             break
+        case "transition":
+            onTransition(payload.direction)
+            break
+        case "resizeKey":
+            onResizeKey(payload.direction)
+            break
+        case "resizeTick":
+            onResizeTick(payload.window)
+            break
         case "hoverTick":
             onHoverTick()
             break
@@ -1243,7 +1746,11 @@ PlasmaCore.Dialog {
             onDragTick()
             break
         case "moveFinished":
-            if (dragWindow === payload.window) finishDrag()
+            if (dragWindow === payload.window) {
+                finishDrag()
+            } else if (resizeSession && resizeSession.window === payload.window) {
+                finishResizeSession()
+            }
             break
         case "settleElapsed":
             onSettle()
@@ -1319,6 +1826,15 @@ PlasmaCore.Dialog {
         } catch (e) {
         }
         console.info("[dinamic-win11-tiling] loaded, screens=" + Workspace.screens.length)
+    }
+
+    Component.onDestruction: {
+        for (var i = 0; i < signalBindings.length; i++) {
+            disconnectSignal(signalBindings[i])
+        }
+        signalBindings = []
+        knownWindows = []
+        pendingWrites = []
     }
 
     // ------------------------------------------------------------------
@@ -1405,6 +1921,104 @@ PlasmaCore.Dialog {
                 color: root.dragPreviewFill
                 border.color: root.plasmaOverlayBorder
                 border.width: 2
+            }
+        }
+
+        // Limit hint (section 6.5): input-transparent overlay with a red edge
+        // over the clipping border (and the limiting neighbour when its
+        // minFrame caps the step) plus a short message. Independent from the
+        // UI FSM; auto-hides after ~600 ms.
+        // Reuse an identical hint to avoid rebuilding the overlay every drag
+        // tick while restarting the auto-hide timer.
+        QuickWindow.Window {
+            id: limitHintOverlay
+            title: "[dinamic-win11-tiling] limit-hint"
+            flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+            color: "transparent"
+            transientParent: null
+            visible: root.limitHintVisible
+            readonly property var hint: root.limitHint
+            readonly property var hintArea: hint ? hint.area : { x: 0, y: 0, width: 1, height: 1 }
+            readonly property int margin: 4
+            readonly property int ox: hintArea.x - margin
+            readonly property int oy: hintArea.y - margin
+            x: ox
+            y: oy
+            width: Math.max(1, hintArea.width + 2 * margin)
+            height: Math.max(1, hintArea.height + 2 * margin)
+
+            Repeater {
+                model: limitHintOverlay.hint ? limitHintOverlay.hint.entries : []
+
+                Item {
+                    id: hintEntry
+                    required property var modelData
+                    readonly property var focusRect: modelData.rect
+                    readonly property string edge: modelData.edge
+
+                    Rectangle {
+                        color: "#e53935"
+                        radius: 1
+                        x: hintEntry.edge === "left" ? hintEntry.focusRect.x - limitHintOverlay.ox - 1.5
+                            : hintEntry.edge === "right" ? hintEntry.focusRect.x + hintEntry.focusRect.width - limitHintOverlay.ox - 1.5
+                            : hintEntry.focusRect.x - limitHintOverlay.ox
+                        y: hintEntry.edge === "up" ? hintEntry.focusRect.y - limitHintOverlay.oy - 1.5
+                            : hintEntry.edge === "down" ? hintEntry.focusRect.y + hintEntry.focusRect.height - limitHintOverlay.oy - 1.5
+                            : hintEntry.focusRect.y - limitHintOverlay.oy
+                        width: (hintEntry.edge === "left" || hintEntry.edge === "right") ? 3 : hintEntry.focusRect.width
+                        height: (hintEntry.edge === "up" || hintEntry.edge === "down") ? 3 : hintEntry.focusRect.height
+                    }
+
+                    Repeater {
+                        model: hintEntry.modelData.neighbors || []
+
+                        Rectangle {
+                            id: neighborMark
+                            required property var modelData
+                            readonly property var nr: modelData.rect
+                            readonly property string ne: modelData.edge
+                            color: "#e53935"
+                            radius: 1
+                            x: neighborMark.ne === "left" ? neighborMark.nr.x - limitHintOverlay.ox - 1.5
+                                : neighborMark.ne === "right" ? neighborMark.nr.x + neighborMark.nr.width - limitHintOverlay.ox - 1.5
+                                : neighborMark.nr.x - limitHintOverlay.ox
+                            y: neighborMark.ne === "up" ? neighborMark.nr.y - limitHintOverlay.oy - 1.5
+                                : neighborMark.ne === "down" ? neighborMark.nr.y + neighborMark.nr.height - limitHintOverlay.oy - 1.5
+                                : neighborMark.nr.y - limitHintOverlay.oy
+                            width: (neighborMark.ne === "left" || neighborMark.ne === "right") ? 3 : neighborMark.nr.width
+                            height: (neighborMark.ne === "up" || neighborMark.ne === "down") ? 3 : neighborMark.nr.height
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: limitLabel
+                readonly property var entry: limitHintOverlay.hint && limitHintOverlay.hint.entries.length > 0
+                    ? limitHintOverlay.hint.entries[0] : null
+                readonly property var fr: entry ? entry.rect : ({ x: 0, y: 0, width: 0, height: 0 })
+                readonly property string edge: entry ? entry.edge : ""
+                readonly property real rawX: edge === "right"
+                    ? fr.x + fr.width - limitHintOverlay.ox - width - 8
+                    : fr.x - limitHintOverlay.ox + 8
+                readonly property real rawY: edge === "down"
+                    ? fr.y + fr.height - limitHintOverlay.oy - height - 8
+                    : fr.y - limitHintOverlay.oy + 8
+                x: Math.max(4, Math.min(rawX, limitHintOverlay.width - width - 4))
+                y: Math.max(4, Math.min(rawY, limitHintOverlay.height - height - 4))
+                width: limitLabelText.implicitWidth + 16
+                height: limitLabelText.implicitHeight + 8
+                radius: 4
+                color: Qt.rgba(0.9, 0.22, 0.21, 0.94)
+
+                Text {
+                    id: limitLabelText
+                    anchors.centerIn: parent
+                    text: limitHintOverlay.hint ? limitHintOverlay.hint.message : ""
+                    color: "white"
+                    font.pixelSize: 12
+                    font.bold: true
+                }
             }
         }
 
@@ -1519,6 +2133,34 @@ PlasmaCore.Dialog {
             onActivated: root.dispatch("shortcut")
         }
 
+        // Super+arrow: directional window transitions (sections 6.1 / 6.4).
+        Instantiator {
+            active: true
+            model: root.transitionKeys
+
+            delegate: ShortcutHandler {
+                required property var modelData
+                name: "Dinamic Win11 Tiling: Move window " + modelData.label
+                text: name
+                sequence: modelData.seq
+                onActivated: root.dispatch("transition", { direction: modelData.key })
+            }
+        }
+
+        // Super+Shift+arrow: tiling resize with adjacent windows (section 6.5).
+        Instantiator {
+            active: true
+            model: root.resizeKeys
+
+            delegate: ShortcutHandler {
+                required property var modelData
+                name: "Dinamic Win11 Tiling: Resize window " + modelData.label
+                text: name
+                sequence: modelData.seq
+                onActivated: root.dispatch("resizeKey", { direction: modelData.key })
+            }
+        }
+
         // Picker keys, registered only while the picker is open.
         Instantiator {
             active: root.pickerVisible
@@ -1569,6 +2211,16 @@ PlasmaCore.Dialog {
         }
 
         Timer {
+            id: resizePollTimer
+            interval: 16
+            repeat: true
+            running: root.resizeActive
+            onTriggered: root.dispatch("resizeTick", {
+                window: root.resizeSession ? root.resizeSession.window : null
+            })
+        }
+
+        Timer {
             id: hoverPollTimer
             interval: 50
             repeat: true
@@ -1602,6 +2254,13 @@ PlasmaCore.Dialog {
             interval: 200
             repeat: false
             onTriggered: root.refreshAssist()
+        }
+
+        Timer {
+            id: limitHintTimer
+            interval: 600
+            repeat: false
+            onTriggered: root.clearLimitHint()
         }
 
         Timer {

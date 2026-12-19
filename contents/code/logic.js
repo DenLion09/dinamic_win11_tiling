@@ -682,6 +682,501 @@ function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
 }
 
 // --------------------------------------------------------------------------
+// Resize planning (sections 6.5 / 6.6, R16 / R17)
+// --------------------------------------------------------------------------
+
+// Effective rect of an assignment: the custom rect when resized, otherwise
+// the canonical slot rect.
+function assignmentRect(assignment, area, gap) {
+    if (!assignment) {
+        return null;
+    }
+    if (assignment.resized && assignment.rect) {
+        var r = assignment.rect;
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+    }
+    return slotRect(normalizeSlot(assignment.slot), area, gap);
+}
+
+function rectCopy(r) {
+    return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+}
+
+function rectsEqual(a, b) {
+    return !!a && !!b && a.x === b.x && a.y === b.y
+        && a.width === b.width && a.height === b.height;
+}
+
+function sameScope(a, b) {
+    if (!a || !b) {
+        return true;
+    }
+    if (a.screenName && b.screenName && a.screenName !== b.screenName) {
+        return false;
+    }
+    if (a.desktopId !== null && a.desktopId !== undefined
+            && b.desktopId !== null && b.desktopId !== undefined
+            && String(a.desktopId) !== String(b.desktopId)) {
+        return false;
+    }
+    return true;
+}
+
+function overlap1D(a0, aLen, b0, bLen) {
+    return Math.min(a0 + aLen, b0 + bLen) - Math.max(a0, b0);
+}
+
+// Mouse-resize edges inferred from the gesture start point inside `rect`:
+// mirrors KWin's MouseResize gravity (left/right bands at thirds on the top
+// and bottom bands, halves in the middle band). Returns the subset of
+// ["left", "right", "up", "down"] being dragged, combining two on corners.
+function mouseResizeEdges(rect, pos) {
+    if (!rect || !pos || !(rect.width > 0) || !(rect.height > 0)) {
+        return [];
+    }
+    var x = pos.x - rect.x;
+    var y = pos.y - rect.y;
+    var w = rect.width;
+    var h = rect.height;
+    var left = x < w / 3;
+    var right = x >= 2 * w / 3;
+    var top = y < h / 3;
+    var bottom = y >= 2 * h / 3;
+    if (top) {
+        if (left) {
+            return ["left", "up"];
+        }
+        if (right) {
+            return ["right", "up"];
+        }
+        return ["up"];
+    }
+    if (bottom) {
+        if (left) {
+            return ["left", "down"];
+        }
+        if (right) {
+            return ["right", "down"];
+        }
+        return ["down"];
+    }
+    return x < w / 2 ? ["left"] : ["right"];
+}
+
+// Signed pointer delta -> planResize deltas for the dragged edges. Positive
+// planResize deltas always mean the focus grows through that edge, so the
+// left/up edges invert the pointer delta and right/down keep its sign.
+function mouseResizeDeltas(edges, dx, dy) {
+    var out = { left: 0, right: 0, up: 0, down: 0 };
+    var list = edges || [];
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] === "left") {
+            out.left = -dx;
+        } else if (list[i] === "right") {
+            out.right = dx;
+        } else if (list[i] === "up") {
+            out.up = -dy;
+        } else if (list[i] === "down") {
+            out.down = dy;
+        }
+    }
+    return out;
+}
+
+// Plan a resize of `focusedWindow` and its adjacent windows (sections 6.5 /
+// 6.6, R16 / R17). `deltas` is {left?, right?, up?, down?} in pixels, signed:
+// positive values grow the focus through that edge, negative values shrink it
+// (mouse drag); a corner combines two edges. Keyboard uses a single edge with
+// the resizeStep delta; mouse reuses this with a snapshot of the rects taken
+// at gesture start and deltas derived from the pointer.
+//
+// Returns:
+//   {
+//     type: "resize" | "noop",
+//     rects: [{window, rect}],    // focus first, then changed neighbours
+//     focusedRect: {x, y, width, height},
+//     requested: {left, right, up, down},
+//     applied: {left, right, up, down},
+//     limited: bool,
+//     reasons: [{edge: "left"|"right"|"up"|"down",
+//                reason: "screen"|"minFrame"|"gap", windows: []}]
+//   }
+// Neighbours touching the moved edge cede the same distance on their side
+// (the border stays straight); windows beyond a free gap cap the growth while
+// preserving snapGap ("gap"); the screen edge caps it ("screen"); the focus or
+// a neighbour reaching its minimum frame caps it ("minFrame"). `minFrame`
+// accepts {width, height} or a function (window, slot).
+function planResize(assignments, focusedWindow, deltas, minFrame, area, gap) {
+    var g = gap || 0;
+    var requested = { left: 0, right: 0, up: 0, down: 0 };
+    var applied = { left: 0, right: 0, up: 0, down: 0 };
+    var reasons = [];
+    var result = {
+        type: "noop",
+        rects: [],
+        focusedRect: null,
+        requested: requested,
+        applied: applied,
+        limited: false,
+        reasons: reasons
+    };
+    var list = assignments || [];
+    var focus = assignmentOf(list, focusedWindow);
+    if (!focusedWindow || !area || !focus || focus.suspended || focus.reservedMinimized) {
+        result.reason = "floating";
+        return result;
+    }
+    var focusRect = assignmentRect(focus, area, g);
+    if (!focusRect) {
+        result.reason = "slot";
+        return result;
+    }
+    var originalFocus = rectCopy(focusRect);
+    var src = deltas || {};
+    requested.left = Number(src.left) || 0;
+    requested.right = Number(src.right) || 0;
+    requested.up = Number(src.up) || 0;
+    requested.down = Number(src.down) || 0;
+
+    var focusMin = minFrameOf(minFrame, focusedWindow, focus.slot) || { width: 1, height: 1 };
+    focusMin = { width: Math.max(1, Number(focusMin.width) || 1),
+        height: Math.max(1, Number(focusMin.height) || 1) };
+
+    var others = [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (!a || a.window === focusedWindow || a.suspended || a.reservedMinimized || !a.slot) {
+            continue;
+        }
+        if (!sameScope(a, focus)) {
+            continue;
+        }
+        var r = assignmentRect(a, area, g);
+        if (!r) {
+            continue;
+        }
+        var mf = minFrameOf(minFrame, a.window, a.slot) || { width: 1, height: 1 };
+        others.push({
+            window: a.window,
+            rect: r,
+            original: rectCopy(r),
+            min: { width: Math.max(1, Number(mf.width) || 1), height: Math.max(1, Number(mf.height) || 1) }
+        });
+    }
+
+    function uniqueWindows(windows) {
+        var out = [];
+        for (var k = 0; k < windows.length; k++) {
+            if (out.indexOf(windows[k]) < 0) {
+                out.push(windows[k]);
+            }
+        }
+        return out;
+    }
+
+    function processEdge(edge, dreq) {
+        if (!dreq) {
+            return;
+        }
+        var f = focusRect;
+        var touching = [];
+        var obstacles = [];
+        var limits = [];
+        var lo;
+        var k;
+        if (edge === "left" || edge === "right") {
+            var edgeX = edge === "left" ? f.x : f.x + f.width;
+            for (k = 0; k < others.length; k++) {
+                var oh = others[k];
+                var rh = oh.rect;
+                if (overlap1D(f.y, f.height, rh.y, rh.height) <= 0) {
+                    continue;
+                }
+                if (edge === "right") {
+                    if (Math.abs(rh.x - (edgeX + 2 * g)) <= 1) {
+                        touching.push(oh);
+                        limits.push({ reason: "minFrame", limit: rh.width - oh.min.width, windows: [oh.window] });
+                    } else if (rh.x > edgeX + 2 * g + 1) {
+                        obstacles.push(oh);
+                        limits.push({ reason: "gap", limit: rh.x - 2 * g - edgeX, windows: [oh.window] });
+                    }
+                } else {
+                    var leftRight = rh.x + rh.width;
+                    if (Math.abs((leftRight + 2 * g) - edgeX) <= 1) {
+                        touching.push(oh);
+                        limits.push({ reason: "minFrame", limit: rh.width - oh.min.width, windows: [oh.window] });
+                    } else if (leftRight < edgeX - 2 * g - 1) {
+                        obstacles.push(oh);
+                        limits.push({ reason: "gap", limit: edgeX - leftRight - 2 * g, windows: [oh.window] });
+                    }
+                }
+            }
+            if (edge === "right") {
+                limits.push({ reason: "screen", limit: (area.x + area.width - g) - edgeX, windows: [] });
+                lo = focusMin.width - f.width;
+            } else {
+                limits.push({ reason: "screen", limit: edgeX - (area.x + g), windows: [] });
+                lo = focusMin.width - f.width;
+            }
+        } else {
+            var edgeY = edge === "up" ? f.y : f.y + f.height;
+            for (k = 0; k < others.length; k++) {
+                var ov = others[k];
+                var rv = ov.rect;
+                if (overlap1D(f.x, f.width, rv.x, rv.width) <= 0) {
+                    continue;
+                }
+                if (edge === "up") {
+                    var bottomV = rv.y + rv.height;
+                    if (Math.abs((bottomV + 2 * g) - edgeY) <= 1) {
+                        touching.push(ov);
+                        limits.push({ reason: "minFrame", limit: rv.height - ov.min.height, windows: [ov.window] });
+                    } else if (bottomV < edgeY - 2 * g - 1) {
+                        obstacles.push(ov);
+                        limits.push({ reason: "gap", limit: edgeY - bottomV - 2 * g, windows: [ov.window] });
+                    }
+                } else {
+                    if (Math.abs(rv.y - (edgeY + 2 * g)) <= 1) {
+                        touching.push(ov);
+                        limits.push({ reason: "minFrame", limit: rv.height - ov.min.height, windows: [ov.window] });
+                    } else if (rv.y > edgeY + 2 * g + 1) {
+                        obstacles.push(ov);
+                        limits.push({ reason: "gap", limit: rv.y - 2 * g - edgeY, windows: [ov.window] });
+                    }
+                }
+            }
+            limits.push({ reason: "screen", limit: edge === "up"
+                ? edgeY - (area.y + g)
+                : (area.y + area.height - g) - edgeY, windows: [] });
+            lo = focusMin.height - f.height;
+        }
+        var hi = Infinity;
+        for (k = 0; k < limits.length; k++) {
+            if (limits[k].limit < hi) {
+                hi = limits[k].limit;
+            }
+        }
+        var d = Math.min(Math.max(dreq, lo), hi);
+        if (Math.abs(d - dreq) > 1e-9) {
+            if (dreq > hi + 1e-9) {
+                var kinds = ["minFrame", "gap", "screen"];
+                for (var ki = 0; ki < kinds.length; ki++) {
+                    var kind = kinds[ki];
+                    var hit = false;
+                    var wins = [];
+                    for (k = 0; k < limits.length; k++) {
+                        if (limits[k].reason === kind && Math.abs(limits[k].limit - hi) <= 1e-9) {
+                            hit = true;
+                            wins = wins.concat(limits[k].windows);
+                        }
+                    }
+                    if (hit) {
+                        reasons.push({ edge: edge, reason: kind, windows: uniqueWindows(wins) });
+                        break;
+                    }
+                }
+            } else if (dreq < lo - 1e-9) {
+                reasons.push({ edge: edge, reason: "minFrame", windows: [focusedWindow] });
+            }
+        }
+        applied[edge] = d;
+        if (edge === "right") {
+            f.width += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.x += d;
+                touching[k].rect.width -= d;
+            }
+        } else if (edge === "left") {
+            f.x -= d;
+            f.width += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.width -= d;
+            }
+        } else if (edge === "down") {
+            f.height += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.y += d;
+                touching[k].rect.height -= d;
+            }
+        } else {
+            f.y -= d;
+            f.height += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.height -= d;
+            }
+        }
+    }
+
+    processEdge("left", requested.left);
+    processEdge("right", requested.right);
+    processEdge("up", requested.up);
+    processEdge("down", requested.down);
+
+    var changed = false;
+    if (!rectsEqual(focusRect, originalFocus)) {
+        result.rects.push({ window: focusedWindow, rect: rectCopy(focusRect) });
+        changed = true;
+    }
+    for (i = 0; i < others.length; i++) {
+        var o = others[i];
+        if (!rectsEqual(o.rect, o.original)) {
+            result.rects.push({ window: o.window, rect: rectCopy(o.rect) });
+            changed = true;
+        }
+    }
+    result.type = changed ? "resize" : "noop";
+    result.focusedRect = rectCopy(focusRect);
+    result.limited = reasons.length > 0;
+    return result;
+}
+
+// --------------------------------------------------------------------------
+// Window transitions (section 6.1 / 6.4, R15)
+// --------------------------------------------------------------------------
+//
+// Directional graph for Super+arrow. Keys are the basic window states; the
+// values are the target slot id, an "@ACTION" marker (maximize / minimize /
+// unsnap) or null for a no-op. The graph is symmetric between adjacent
+// quadrants/halves so TR <-> BR and every other pair follow the same rule:
+// an occupied slot destination is resolved by planSnap's default swap.
+
+var STATE_BY_SLOT_ID = {
+    Lhalf: "LEFT",
+    Rhalf: "RIGHT",
+    Top: "TOP",
+    Bottom: "BOTTOM",
+    TL: "TL", TR: "TR", BL: "BL", BR: "BR"
+};
+
+var TRANSITIONS = {
+    FLOATING:  { left: "Lhalf", right: "Rhalf", up: "@MAXIMIZED", down: "@MINIMIZED" },
+    MAXIMIZED: { left: "Lhalf", right: "Rhalf", up: "Top",       down: "@FLOATING" },
+    LEFT:      { left: null,    right: "Rhalf", up: "TL",        down: "BL" },
+    RIGHT:     { left: "Lhalf", right: null,    up: "TR",        down: "BR" },
+    TOP:       { left: "TL",    right: "TR",    up: "@MAXIMIZED", down: "Bottom" },
+    BOTTOM:    { left: "BL",    right: "BR",    up: "Top",       down: "@FLOATING" },
+    TL:        { left: "Lhalf", right: "TR",    up: "Top",       down: "BL" },
+    TR:        { left: "TL",    right: "Rhalf", up: "Top",       down: "BR" },
+    BL:        { left: "Lhalf", right: "BR",    up: "TL",        down: "Bottom" },
+    BR:        { left: "BL",    right: "Rhalf", up: "TR",        down: "Bottom" },
+    CUSTOM:    { left: null,    right: null,    up: "@MAXIMIZED", down: "@FLOATING" }
+};
+
+var DIRECTION_ALIASES = {
+    left: "left", right: "right", up: "up", top: "up", down: "down", bottom: "down"
+};
+
+function normalizeDirection(direction) {
+    return DIRECTION_ALIASES[String(direction || "").toLowerCase()] || null;
+}
+
+function slotById(id) {
+    for (var i = 0; i < SLOTS.length; i++) {
+        if (SLOTS[i].id === id) {
+            return SLOTS[i];
+        }
+    }
+    return null;
+}
+
+// Basic FSM state of a canonical slot, or null for the 12 non-basic slots
+// (accessible only through the action bar, section 6.2).
+function slotState(slot) {
+    var s = normalizeSlot(slot);
+    return s ? (STATE_BY_SLOT_ID[s.id] || null) : null;
+}
+
+// First layout/zone that normalises to `slot`; lets the UI reuse applySnap.
+function layoutZoneForSlot(slot) {
+    var target = normalizeSlot(slot);
+    if (!target) {
+        return null;
+    }
+    for (var li = 0; li < LAYOUTS.length; li++) {
+        var zones = LAYOUTS[li].zones;
+        for (var zi = 0; zi < zones.length; zi++) {
+            var s = slotOf(li, zones[zi].id);
+            if (s && sameSlot(s, target)) {
+                return { layout: li, zone: zones[zi].id };
+            }
+        }
+    }
+    return null;
+}
+
+// Plan a Super+arrow transition (sections 6.1 / 6.4, R15). `state` is the
+// focused window's state ("FLOATING", "MAXIMIZED", a basic zone state,
+// "CUSTOM" for a non-basic slot, or null/undefined to derive it from its
+// assignment). Returns:
+//   { type: "maximize" | "minimize" | "unsnap", window, from }
+//   { type: "noop", reason: "direction" | "minimized" | "state" | "noTransition" }
+//   or the result of planSnap (reject/noop/assign/swap/blockSwap/evict) with
+//   `from` and `targetSlot` attached when the transition targets a slot.
+// The occupied destination follows planSnap's default swap / block swap /
+// R4 fallback: no extra modifier is ever needed.
+function planTransition(assignments, focusedWindow, direction, state, minFrame, area, gap) {
+    var dir = normalizeDirection(direction);
+    if (!dir) {
+        return { type: "noop", reason: "direction" };
+    }
+    var list = assignments || [];
+    var mine = assignmentOf(list, focusedWindow);
+    var current = state;
+    if (current === undefined || current === null || current === "") {
+        if (!mine) {
+            current = "FLOATING";
+        } else if (mine.reservedMinimized) {
+            return { type: "noop", reason: "minimized" };
+        } else if (mine.suspended) {
+            current = "MAXIMIZED";
+        } else {
+            current = slotState(mine.slot) || "CUSTOM";
+        }
+    }
+    var row = TRANSITIONS[current];
+    if (!row) {
+        var derived = slotState(current);
+        if (!derived) {
+            return { type: "noop", reason: "state" };
+        }
+        current = derived;
+        row = TRANSITIONS[current];
+    }
+    if (current === "FLOATING" && mine && !mine.suspended && !mine.reservedMinimized) {
+        // The caller said FLOATING but the window has a live assignment.
+        current = slotState(mine.slot) || "CUSTOM";
+        row = TRANSITIONS[current];
+    }
+    if (current === "MAXIMIZED" && mine && !mine.suspended && !mine.reservedMinimized) {
+        // A non-suspended assignment means the window is really zoned.
+        current = slotState(mine.slot) || "CUSTOM";
+        row = TRANSITIONS[current];
+    }
+    var target = row[dir];
+    if (!target) {
+        return { type: "noop", reason: "noTransition", from: current };
+    }
+    if (target === "@MAXIMIZED") {
+        return { type: "maximize", window: focusedWindow, from: current };
+    }
+    if (target === "@MINIMIZED") {
+        return { type: "minimize", window: focusedWindow, from: current };
+    }
+    if (target === "@FLOATING") {
+        return { type: "unsnap", window: focusedWindow, from: current };
+    }
+    var targetSlot = slotById(target);
+    if (!targetSlot) {
+        return { type: "noop", reason: "state", from: current };
+    }
+    var plan = planSnap(list, focusedWindow, targetSlot, minFrame, area, gap);
+    plan.from = current;
+    plan.targetSlot = targetSlot;
+    return plan;
+}
+
+// --------------------------------------------------------------------------
 // Config coercion
 // --------------------------------------------------------------------------
 

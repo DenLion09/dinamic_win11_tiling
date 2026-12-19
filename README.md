@@ -7,13 +7,14 @@ diseños, arrastre a la parte superior de la pantalla y un asistente que te
 ayuda a completar los huecos libres. Si conoces los *Snap Layouts* de
 Windows 11, la idea es la misma, adaptada a Plasma.
 
-> **Estado actual:** primera versión funcional. La interfaz de KWin incluye el
-> selector de diseños, la apertura por hover y por arrastre a la banda
-> superior, el acoplamiento con `planSnap`, Snap Assist/menú de huecos, la
-> apertura de KRunner al acoplar una ventana única, la pantalla de
-> configuración y el instalador. Quedan diferidos a otra iteración los atajos
-> `Super` + flechas de transición/intercambio, el redimensionado con
-> `Super+Shift` + flechas o `Super` + arrastrar y el aviso visual de límite.
+> **Estado actual (v0.2.0):** interfaz completa para el tiling descrito. KWin
+> incluye el selector de diseños, la apertura por hover y por arrastre a la
+> banda superior, el acoplamiento con `planSnap`, Snap Assist/menú de huecos,
+> la apertura de KRunner al acoplar una ventana única, las transiciones
+> `Super` + flechas con intercambio automático, el redimensionado con
+> `Super+Shift` + flechas o con el gesto de resize del ratón y el aviso visual
+> de límite, la pantalla de configuración y el instalador. Quedan para otra
+> iteración la barra de acción global y las transiciones de fullscreen.
 
 ## Qué podrás hacer
 
@@ -23,8 +24,8 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 - **Mover ventanas entre zonas** con `Super` + flechas, intercambiándolas
   automáticamente si el destino ya está ocupado.
 - **Redimensionar una ventana acoplada** con `Super+Shift` + flechas o con
-  `Super` + clic izquierdo y arrastrar, ajustando también a las ventanas
-  vecinas.
+  `Super` + el botón de resize de KWin y arrastrar (por defecto clic derecho),
+  ajustando también a las ventanas vecinas.
 - **Completar huecos con Snap Assist**: tras acoplar una ventana, se resaltan
   las zonas libres y se ofrecen otras ventanas abiertas para ocuparlas.
 - **Conservar tu sitio al minimizar o maximizar**: la ventana recuerda la zona
@@ -32,7 +33,10 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 
 ## Requisitos
 
-- KDE Plasma 6 con KWin 6.
+- **Requisitos**: `gdbus` (GLib) para liberar/restaurar los atajos nativos y
+  limpiar las acciones del script en KGlobalAccel; `systemctl --user` (systemd
+  de usuario) para el vigilante que restaura los atajos nativos si el
+  complemento se elimina o desactiva fuera de `mise run uninstall`.
 - Sesión Wayland. El entorno de referencia del proyecto es Plasma 6.3.6 sobre
   Wayland, con una pantalla y panel inferior.
 
@@ -56,11 +60,9 @@ atenuadas y no se pueden elegir.
 
 ## Uso y atajos
 
-> Los atajos de apertura, selección y Snap Assist están disponibles. Los
-> atajos de mover, intercambiar y redimensionar describen el diseño previsto
-> para la siguiente iteración; todavía no están implementados. Todos pueden
-> ajustarse en la configuración de KWin (por ejemplo, para resolver conflictos
-> de teclas).
+> Todos los atajos del script pueden ajustarse en la configuración de KWin.
+> El instalador libera por defecto los atajos nativos de KWin que chocan con
+> `Super+flecha` y `Super+Shift+←/→` (ver Instalación).
 
 ### Abrir el selector de zonas
 
@@ -81,7 +83,7 @@ Dentro del selector:
 | `Enter` / `Espacio` | Aplicar la zona seleccionada |
 | `Esc` | Cerrar sin cambios |
 
-### Mover e intercambiar ventanas (pendiente de implementar)
+### Mover e intercambiar ventanas
 
 Con una ventana acoplada enfocada, usa **`Super` + flecha**:
 
@@ -97,17 +99,24 @@ Con una ventana acoplada enfocada, usa **`Super` + flecha**:
   política de desalojo: la ventana enfocada ocupa el destino y las ventanas que
   lo solapaban vuelven a su tamaño flotante anterior.
 
-### Redimensionar ventanas acopladas (pendiente de implementar)
+En una ventana flotante, `Super+←/→` la acopla a la mitad izquierda/derecha,
+`Super+↑` la maximiza y `Super+↓` la minimiza. En `MAXIMIZED`, `Super+↓`
+restaura la ventana; en `TOP`/`BOTTOM` y cuadrantes, `Super+↓`/`Super+↑`
+desacoplan a flotante o maximizan según la dirección.
+
+### Redimensionar ventanas acopladas
 
 - **`Super+Shift` + flecha**: la flecha indica hacia dónde crece la ventana
   enfocada. Las ventanas vecinas que tocan ese borde se ajustan para dejarle
   espacio, sin solaparse ni salirse de la pantalla. Si el paso llega a un
   límite, el borde implicado se resalta en rojo con un mensaje breve.
-- **`Super` + clic y arrastrar**: redimensiona la ventana acoplada y
-  sus vecinas en tiempo real, como en KWin normal pero manteniendo el diseño.
-  Soltar guarda el nuevo tamaño; `Esc` cancela. En ventanas flotantes se
-  mantiene el comportamiento nativo. Al llegar a un límite se muestra el mismo
-  resaltado rojo y mensaje.
+- **`Super` + botón de resize de KWin y arrastrar** (en KWin por defecto es
+  `Super+clic derecho`; cubre cualquier botón configurado para redimensionar):
+  redimensiona la ventana acoplada y sus vecinas en tiempo real, como en KWin
+  normal pero manteniendo el diseño. Soltar guarda el nuevo tamaño; `Esc`
+  restaura el tamaño inicial. En ventanas flotantes se mantiene el
+  comportamiento nativo. Al llegar a un límite se muestra el mismo resaltado
+  rojo y mensaje. Puede desactivarse con `mouseResizeEnabled`.
 
 ### Maximizar, minimizar y pantalla completa
 
@@ -149,8 +158,8 @@ ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 | `snapAssist` | `true` | booleano | Mostrar el menú de huecos tras acoplar |
 | `finderOnAlone` | `true` | booleano | Abrir KRunner al acoplar si es la única ventana abierta |
 | `pickerColumns` | `4` | 1–7 | Número de columnas del selector |
-| `resizeStep` | `5` | 1–50 % | Paso de redimensionado con teclado (pendiente) |
-| `mouseResizeEnabled` | `true` | booleano | Integrar `Super` + arrastrar en el tiling (pendiente) |
+| `resizeStep` | `5` | 1–50 % | Paso de redimensionado con teclado |
+| `mouseResizeEnabled` | `true` | booleano | Integrar el gesto de resize del ratón en el tiling |
 | `debugLog` | `false` | booleano | Escribir registros `[dinamic-win11-tiling]` en el diario de KWin |
 
 ## Instalación
@@ -158,9 +167,10 @@ ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 Desde la raíz del repositorio, con [mise](https://mise.jdx.dev/):
 
 ```bash
-mise run install          # instala y habilita el script
-mise run install-replace  # además deshabilita win11-snap-overlay sin borrar sus archivos
-mise run uninstall        # deshabilita y elimina los archivos instalados
+mise run install              # instala y habilita el script
+mise run install-replace      # además deshabilita win11-snap-overlay sin borrar sus archivos
+mise run install-keep-native  # conserva los atajos nativos de KWin
+mise run uninstall            # deshabilita, restaura los atajos nativos y elimina archivos
 ```
 
 Los scripts copian el script en
@@ -170,13 +180,54 @@ habilitan la clave `Plugins/dinamic-win11-tilingEnabled` en
 configuración. Si KWin no carga el script en caliente, reinicia la sesión o
 ejecuta `systemctl --user restart plasma-kwin_wayland.service`.
 
+Por defecto, `install.sh` también libera seis atajos nativos de KWin que
+ocupan las mismas teclas que el script: `Window Quick Tile
+Left/Right/Top/Bottom` (`Meta+←/→/↑/↓`) y `Window to
+Previous/Next Screen` (`Meta+Shift+←/→`). Guarda sus valores previos en
+`${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`
+y `uninstall.sh` los restaura. Solo se tocan esas seis acciones; el tileo
+nativo por arrastre a bordes y los botones de maximizar/restaurar siguen
+igual.
+
+La instalación también limpia las acciones previas propias del script en
+KGlobalAccel antes de recargarlo, para que `Super+flecha`,
+`Super+Shift+flecha`, `Meta+Z` y las teclas del selector se registren con la
+secuencia declarada aunque `kglobalshortcutsrc` tuviera entradas `none`.
+Además instala un vigilante de usuario de systemd
+(`dinamic-win11-tiling-restore.path` + `.service` en
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`): si eliminas o desactivas
+el complemento desde Ajustes de KDE o borras sus archivos sin usar
+`mise run uninstall`, el vigilante descarga el script, limpia su estado y
+restaura los atajos nativos. Si vuelves a habilitarlo después por Ajustes,
+repites `mise run install` para recuperar la gestión de atajos.
+
+Para conservar los atajos nativos y reasignar los del script a mano:
+
+```bash
+mise run install-keep-native
+# equivalente a: bash scripts/install.sh --keep-native-arrows
+```
+
+En ese modo las acciones `Meta+←/→/↑/↓` y `Meta+Shift+←/→` del script
+quedan sin atajo hasta que las reasignes en la configuración de atajos de
+KDE.
+
 ## Limitaciones conocidas
 
 - No imita la agrupación visual de la barra de tareas de Windows 11.
 - Las asignaciones de zonas no se conservan si se recarga el script: las
   ventanas se quedan donde están, pero dejan de estar registradas.
-- Los atajos `Super` + flechas, el redimensionado y el aviso visual de límite
-  quedan para una iteración posterior.
+- Los atajos `Super` + flechas y `Super+Shift` + `←/→` coinciden con atajos
+  nativos de KWin. `install.sh` los libera por defecto y `uninstall.sh` los
+  restaura; si usas `--keep-native-arrows`, reasígnalos en la configuración
+  de atajos de KDE.
+- Si desactivas y vuelves a activar el complemento desde Ajustes de KDE sin
+  ejecutar `mise run install`, el vigilante restaurará los atajos nativos al
+  desactivar y no volverá a liberarlos al reactivar; ejecuta la instalación
+  para recuperar la gestión de atajos. Si el gestor de usuario de systemd no
+  está disponible, elimina el complemento con `mise run uninstall`.
+- La barra de acción global (ranuras no básicas) y las transiciones de
+  pantalla completa quedan para una iteración posterior.
 - Si tienes instalado el script antiguo `win11-snap-overlay`, ambos usan
   `Meta+Z` y el atajo entrará en conflicto mientras los dos estén activos;
   usa `mise run install-replace` o deshabilita el antiguo.

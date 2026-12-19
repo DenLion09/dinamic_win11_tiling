@@ -5,15 +5,17 @@ reproduce el tiling de Windows 11 (Snap Layouts, selector de zonas, Snap
 Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
-  implementado: lógica pura en `contents/code/logic.js` (24 tests en verde),
-  overlay de UI en `contents/ui/main.qml` (picker `Meta+Z`, hover sobre
+  implementado (v0.2.0): lógica pura en `contents/code/logic.js` (36 tests en
+  verde), overlay de UI en `contents/ui/main.qml` (picker `Meta+Z`, hover sobre
   maximizar, arrastre a banda superior, aplicación de snap con `planSnap`,
-  Snap Assist/menú de huecos y decisión KRunner), componentes
-  `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y scripts de
-  instalación. Quedan diferidos a otra iteración el FSM de ventana con
-  transiciones/swap (§6.1/§6.4), fullscreen, redimensionado con teclado y
-  ratón (§6.5/§6.6, R16/R17), la señalización `LimitHint` y el ciclo completo
-  R7–R11. Ver §9 y §10.
+  Snap Assist/menú de huecos y decisión KRunner), transiciones de ventana
+  `Super+flecha` con swap por defecto y bloque 1 ↔ N (§6.1/§6.4/R15),
+  redimensionado con teclado `Super+Shift+flecha` (§6.5/R16), redimensionado
+  con ratón en tiling (§6.6/R17) y aviso visual de límite `LimitHint`
+  integrado en `main.qml`, componentes `LayoutCard.qml`/`AssistCard.qml`,
+  configuración, metadata y scripts de instalación. Quedan diferidos a otra
+  iteración la barra de acción global (§6.2), las transiciones de fullscreen
+  y el ciclo completo R7–R11 fuera del alcance implementado. Ver §9 y §10.
 - **Fecha:** 2026-12-19
 - **Proyecto:** `dinamic-win11-tiling`
 - **Repositorio:** `~/trabajo/dinamic_win11_tiling`
@@ -43,7 +45,14 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - Toolchain gestionada con **mise** (`mise.toml`, Node 26.14.0).
   Tareas: `mise run test`, `mise run install`, `mise run install-replace`,
-  `mise run uninstall`.
+  `mise run install-keep-native`, `mise run uninstall`.
+- Dependencias de ejecución en el sistema del usuario: KWin 6 / Plasma 6,
+  `kwriteconfig6` (kde-cli-tools), `qdbus6` o `dbus-send` para pedir la
+  recarga de KWin, `gdbus` (GLib) para liberar/restaurar los atajos nativos,
+  limpiar las acciones propias del script y descargarlo con
+  `org.kde.kwin.Scripting`, y `systemctl --user` (systemd de usuario) para el
+  vigilante de restauración; si systemd de usuario no está disponible, se
+  avisa y la restauración queda en `mise run uninstall`.
 - Flujo gitflow: remoto `origin` en GitHub (`DenLion09/dinamic_win11_tiling`) y
   `gh` autenticado; ramas de trabajo `feature/*` desde `develop` y Pull
   Request hacia `develop`, sin commits en `main`/`develop`.
@@ -64,6 +73,49 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   - Existe un comportamiento observado en el overlay antiguo: abierto con
     `Meta+Z`, se cierra a los ~400 ms si el cursor no está sobre el botón o el
     popup. El FSM nuevo solo aplica `leaveElapsed` en `PICKER_HOVER`.
+  - Conflicto con atajos nativos de KWin (decisión 2026-12-19): las acciones
+    nativas `Window Quick Tile Left/Right/Top/Bottom` (`Meta+←/→/↑/↓`) y
+    `Window to Previous/Next Screen` (`Meta+Shift+←/→`) ocupan las mismas
+    secuencias que las transiciones `Super+flecha` (§6.1) y el resize
+    `Super+Shift+flecha` (§6.5). KGlobalAccel rechaza registrar dos veces la
+    misma secuencia: las acciones del script quedaban con clave vacía (`none`)
+    en `kglobalshortcutsrc` y el teclado seguía ejecutando el tileo nativo.
+    `scripts/install.sh` libera por defecto esas seis acciones nativas
+    mediante `KGlobalAccel.setForeignShortcutKeys` por D-Bus y guarda una
+    copia de sus atajos previos en
+    `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`;
+    `scripts/uninstall.sh` los restaura cuando el script ya está descargado.
+    `--keep-native-arrows` omite la toma de control (las direcciones en
+    conflicto quedan sin atajo del script hasta reasignarlas en Sistema).
+    `Super+Shift+↑/↓` no colisiona con atajos nativos. El tileo nativo por
+    arrastre a bordes/esquinas, los botones de maximizar/restaurar y los
+    métodos nativos de minimizar/fullscreen no se modifican.
+  - Registro de atajos propios del script (corrección 2026-12-19): KGlobalAccel
+    con `Autoloading` ignora la secuencia declarada por `ShortcutHandler` si
+    ya existe una entrada persistida no *fresh* (`kglobalshortcutsrc`), por lo
+    que un estado previo `none` dejaba permanentemente sin atajo a
+    `Move window ←/↑/→/↓`, `Resize window ←/→`, `Show snap layouts` y las
+    teclas transitorias de picker/Assist. `scripts/native-arrows.sh
+    reset-script` da de baja esas acciones en `org.kde.kglobalaccel`
+    (`unregister`) antes de recargar el script, y `install.sh`/`uninstall.sh`
+    fuerzan `unloadScript` por D-Bus (`/Scripting`) esperando a que
+    `isScriptLoaded` pase a falso. Así las acciones se registran de nuevo
+    *fresh* con su secuencia declarada. `install.sh` repite esta limpieza en
+    cada instalación (los atajos del script son fijos, no configurables desde
+    el script).
+  - Restauración al eliminar o desactivar fuera de `uninstall.sh`
+    (corrección 2026-12-19): la eliminación desde Ajustes de KDE
+    (`KPackage`/KCM) o el borrado directo de archivos no descarga el script
+    ya cargado ni ejecuta `uninstall.sh`, dejando los atajos nativos liberados
+    y `kwinrc` con `Enabled=true` huérfano. `scripts/restore-watch.sh` instala
+    una unidad de usuario de systemd `dinamic-win11-tiling-restore.path` +
+    `.service` que vigila el directorio de scripts de KWin y `kwinrc`; al
+    desaparecer el complemento o quedar `dinamic-win11-tilingEnabled=false`
+    ejecuta `native-arrows.sh auto-restore` (descarga forzada, limpieza de
+    acciones del script, restauración de atajos nativos y, si faltan los
+    archivos, `Enabled=false`). Si el gestor de usuario de systemd no está
+    disponible se emite un aviso y queda `mise run uninstall` como vía de
+    restauración explícita.
 
 ## 3. Glosario
 
@@ -253,6 +305,13 @@ stateDiagram-v2
   `24*scale`; CSD: franja equivalente de 40 px de alto). Tras permanencia
   (`hoverDelay`) abre en `PICKER_HOVER`. Solo este origen se cierra al salir
   del botón/popup.
+- **Input del selector:** el `PlasmaCore.Dialog` del picker debe recibir
+  clics (`outputOnly: false`). En `libplasma` Plasma/6.3, `outputOnly: true`
+  añade `Qt::WindowTransparentForInput` en Wayland (además de la forma de
+  input vacía en X11), por lo que el popup se dibuja pero los clics lo
+  atraviesan y `LayoutCard` no recibe `onClicked`. Los overlays auxiliares
+  (`previewOverlay`, `limitHintOverlay`) siguen siendo `QuickWindow.Window`
+  transparentes al input.
 - **Arrastre a banda superior:** solo para gestos de movimiento
   (`mode = move`), no para resize. Polling cada 16 ms al iniciar
   `interactiveMoveResizeStarted`. Banda superior centrada y acotada en ancho
@@ -353,13 +412,17 @@ stateDiagram-v2
     TOP --> TL
     TOP --> TR
     TOP --> MAXIMIZED
+    TOP --> BOTTOM
 
     BOTTOM --> BL
     BOTTOM --> BR
+    BOTTOM --> TOP
     BOTTOM --> FLOATING
 
     TL --> TOP
     TL --> LEFT
+    TL --> TR
+    TL --> BL
 
     LEFT --> TL
     LEFT --> BL
@@ -367,9 +430,13 @@ stateDiagram-v2
 
     BL --> BOTTOM
     BL --> LEFT
+    BL --> TL
+    BL --> BR
 
     TR --> TOP
     TR --> RIGHT
+    TR --> TL
+    TR --> BR
 
     RIGHT --> TR
     RIGHT --> BR
@@ -377,6 +444,8 @@ stateDiagram-v2
 
     BR --> BOTTOM
     BR --> RIGHT
+    BR --> TR
+    BR --> BL
 
     FLOATING --> FULLSCREEN: fullscreen
     MAXIMIZED --> FULLSCREEN: fullscreen
@@ -395,30 +464,48 @@ stateDiagram-v2
 
 ### 6.1 Transiciones directas
 
-| Desde | Hacia |
-|---|---|
-| `FLOATING` | `LEFT`, `RIGHT`, `MAXIMIZED`, `MINIMIZED` |
-| `MAXIMIZED` | `TOP`, `LEFT`, `RIGHT` (+ `FLOATING` por restaurar) |
-| `TOP` | `TL`, `TR`, `MAXIMIZED` |
-| `BOTTOM` | `BL`, `BR`, `FLOATING` |
-| `TL` | `TOP`, `LEFT` |
-| `LEFT` | `TL`, `BL`, `RIGHT` |
-| `BL` | `BOTTOM`, `LEFT` |
-| `TR` | `TOP`, `RIGHT` |
-| `RIGHT` | `TR`, `BR`, `LEFT` |
-| `BR` | `BOTTOM`, `RIGHT` |
+`Super+flecha` ejecuta la transición directa desde el estado de la ventana
+enfocada. La flecha indica la dirección: `←` izquierda, `→` derecha, `↑`
+arriba y `↓` abajo. La tabla es direccional por estado:
 
-> **Nota (2026-12-19):** la tabla anterior lista `TR → TOP, RIGHT` sin
-> `Super+↓`, mientras que §6.4/§12 describen `Super+↓` en `TR` como
-> intercambio `TR ↔ BR`. La discrepancia queda anotada en §12 para resolverla
-> antes de implementar las transiciones; no afecta al corte UI actual, que
-> difiere el FSM de ventana.
+| Estado | `←` | `→` | `↑` | `↓` |
+|---|---|---|---|---|
+| `FLOATING` | `LEFT` | `RIGHT` | `MAXIMIZED` | `MINIMIZED` |
+| `MAXIMIZED` | `LEFT` | `RIGHT` | `TOP` | `FLOATING` (restaurar) |
+| `LEFT` | — | `RIGHT` | `TL` | `BL` |
+| `RIGHT` | `LEFT` | — | `TR` | `BR` |
+| `TOP` | `TL` | `TR` | `MAXIMIZED` | `BOTTOM` |
+| `BOTTOM` | `BL` | `BR` | `TOP` | `FLOATING` (desacoplar) |
+| `TL` | `LEFT` | `TR` | `TOP` | `BL` |
+| `TR` | `TL` | `RIGHT` | `TOP` | `BR` |
+| `BL` | `LEFT` | `BR` | `TL` | `BOTTOM` |
+| `BR` | `BL` | `RIGHT` | `TR` | `BOTTOM` |
+| ranura no básica (§6.2) | — | — | `MAXIMIZED` | `FLOATING` (desacoplar) |
+
+- `—` es `no-op`: la combinación no tiene transición y no cambia nada.
+- Las celdas `MAXIMIZED`, `FLOATING` y `MINIMIZED` son acciones de estado
+  (maximizar, restaurar/desacoplar o minimizar) y no snaps a una ranura.
+- `FLOATING` cubre las transiciones del diagrama §6 mediante `Super+flecha`:
+  `LEFT`/`RIGHT` son snaps a las mitades, `↑` maximiza y `↓` minimiza.
+- Las 12 ranuras no básicas (§6.2) solo tienen las salidas globales:
+  `Super+↑` maximiza y `Super+↓` desacopla a `FLOATING` (R6).
+- Destino de ranura ocupado: se resuelve con el swap 1-a-1 o de bloque y el
+  fallback R4 por defecto (§6.4/R15), nunca con un modificador adicional.
+
+> **Nota (2026-12-19, resuelta):** la tabla anterior listaba `TR → TOP, RIGHT`
+> sin `Super+↓` y `TL → TOP, LEFT` sin `Super+→`, mientras que el ejemplo
+> canónico de §6.4 usaba `Super+↓` en `TR` como intercambio `TR ↔ BR`. La
+> pregunta §12.1 se resolvió completando el grafo con las flechas faltantes
+> entre cuadrantes y mitades; el ejemplo de §6.4 es ahora la regla general de
+> destino ocupado. Ver §11 y §12.
 
 **Disparadores de retorno a `FLOATING` (confirmado):**
 
 - `MAXIMIZED → FLOATING`: `Super+↓` (transición del script) y los métodos
   tradicionales nativos de KWin (doble clic en la barra de título, botón
-  restaurar, arrastrar la ventana, atajos nativos de restaurar).
+  restaurar, arrastrar la ventana, atajos nativos de restaurar). Si la ventana
+  tenía una asignación suspendida, `Super+↓` la retira y restaura su
+  `restoreRect` (R6).
 - `MINIMIZED → FLOATING` y `FULLSCREEN → FLOATING`: solo los métodos
   tradicionales nativos de KWin (barra de tareas, Alt+Tab, botón o atajo nativo
   correspondiente); el script no añade atajos propios para estas dos salidas.
@@ -464,7 +551,9 @@ ejecuta con la **misma tecla de transición**, sin modificador adicional
   evicta) y es simétrico.
 - **Ejemplo canónico:** con `W` en `TR` (enfocada) y `X` en `BR`, `Super+↓`
   intercambia `TR` y `BR` en lugar de cambiar a `RIGHT`; `Super+↑` desde `BR`
-  hace el intercambio inverso.
+  hace el intercambio inverso. El grafo completado de §6.1 incluye
+  `TR ↓ → BR` y `BR ↑ → TR` como transiciones normales, por lo que este
+  ejemplo no es una excepción: es la regla general de destino ocupado.
 - **Cobertura:** aplica a todos los pares de zonas adyacentes o relacionadas
   por el flujo de transiciones que puedan estar ocupadas simultáneamente
   (`TR ↔ BR`, `TL ↔ BL`, `TL ↔ TR`, `BL ↔ BR`, `LEFT ↔ RIGHT`,
@@ -574,13 +663,22 @@ ajustar también a las ventanas adyacentes, igual que R16.
 - **Punto de agarre:** KWin puede iniciar el resize desde cualquier punto de la
   ventana, no se restringe a bordes/esquinas; el borde o esquina que KWin esté
   redimensionando define las direcciones afectadas (izquierda/derecha/
-  arriba/abajo; una esquina afecta dos ejes a la vez).
+  arriba/abajo; una esquina afecta dos ejes a la vez). El script deduce esas
+  direcciones con `mouseResizeEdges(rect, pos)` replicando la gravedad de
+  `MouseResize` de KWin sobre el `frameGeometry` inicial (tercios horizontales
+  en las bandas superior/inferior y mitades en la banda central; tercios
+  verticales para arriba/abajo) y las convierte en deltas con
+  `mouseResizeDeltas(edges, dx, dy)`. Las direcciones quedan fijas durante el
+  gesto.
 - **Snapshots y arrastre:** al iniciar se guarda una copia de los `rect`
   efectivos de las asignaciones del mismo monitor/escritorio. En cada
-  actualización del arrastre se calcula el delta respecto al snapshot, se
-  recorta a los límites (área útil, `minFrame`, `snapGap`, sin solapes) y se
-  aplica en tiempo real al foco y a las ventanas adyacentes que tocan el borde
-  arrastrado, con la misma regla de la sección 6.5.
+  actualización del arrastre (señal `interactiveMoveResizeStepped` y sondeo del
+  cursor cada 16 ms, por si KWin deja de emitir pasos al topar con su propio
+  límite) se calcula el delta respecto al snapshot, se recorta a los límites
+  (área útil, `minFrame`, `snapGap`, sin solapes) y se aplica en tiempo real al
+  foco y a las ventanas adyacentes que tocan el borde arrastrado, con la misma
+  regla de la sección 6.5. Las asignaciones vivas reflejan el preview para que
+  el aviso de límite y el resto de la UI vean la geometría actual.
 - **Vecinos múltiples:** si el borde tocado coincide con varias ventanas (por
   ejemplo `LEFT` contra `TR` y `BR`), todas reciben el mismo delta y el
   recorte se hace al mínimo común para que el borde siga recto.
@@ -593,7 +691,13 @@ ajustar también a las ventanas adyacentes, igual que R16.
   (`interactiveMoveResizeFinished`) se aplica una última reafirmación (R13).
 - **Commit:** al soltar se persisten los nuevos `rect` con `resized: true` en
   todas las ventanas afectadas. Si no hubo desplazamiento o el máximo recortado
-  es 0, no hay cambios. Cancelar con `Esc` restaura el snapshot inicial.
+  es 0, no hay cambios. Cancelar con `Esc` restaura el snapshot inicial: al
+  recibir `interactiveMoveResizeFinished` se compara la geometría actual del
+  foco con la inicial y con la última planificada; si KWin restauró la inicial
+  tras haberse movido, se restauran todas las ventanas del snapshot y sus
+  asignaciones. Si el gesto se interrumpe por cierre de ventana, cambio de
+  pantalla/escritorio o desactivación de `mouseResizeEnabled`, también se
+  restaura el snapshot.
 - **Interacción con el FSM de UI:** un gesto de redimensionado **no** es un
   arrastre a banda superior y no entra en `DRAG_*`; si había picker/assist
   abierto se cierra a `IDLE`. Al soltar no se dispara Snap Assist.
@@ -785,16 +889,15 @@ defecto:
 | `snapAssist` | `true` | Mostrar menú de huecos (Snap Assist) tras acoplar |
 | `finderOnAlone` | `true` | Abrir buscador de Plasma (KRunner) al primer acople si la ventana es la única abierta del escritorio actual y mismo monitor (sección 5.5 / R18) |
 | `pickerColumns` | `4` | Columnas del selector; rango 1–7 |
-| `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50; el resize está diferido en este corte |
-| `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17); diferido en este corte |
+| `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50 |
+| `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17) |
 | `debugLog` | `false` | Log de depuración |
 
 Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
 `clampNumber` dentro de rangos válidos. Estos defaults y rangos son los que
 usan `contents/config/main.xml`, `contents/ui/config.ui` y `main.qml`.
 `Super+flecha` ejecuta transición/swap y `Super+Shift+flecha` ejecuta
-redimensionado (R16) según el diseño; ambos flujos quedan diferidos al
-siguiente corte de implementación.
+redimensionado (R16); ambos flujos están implementados en `main.qml`.
 
 ## 9. Arquitectura prevista
 
@@ -805,7 +908,7 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### 9.2 `contents/code/logic.js` (implementado parcialmente)
 
-**Implementado (2026-12-19):**
+**Implementado (corte UI, 2026-12-19):**
 
 - Catálogo geométrico y 20 ranuras canónicas: `slotOf`, `slotAt`, `slotRect`,
   `slotsOverlap`, `slotContains`, `sameSlot`, `slotKey`, `slotArea`.
@@ -822,23 +925,49 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   acopla a su última ranura: es un `assign` y cuenta como primer acople.
 - Coerción de configuración: `clampNumber`, `boolValue`.
 
-**Pendiente (diferido al siguiente corte):**
+**Implementado (segundo corte, 2026-12-19):**
 
-- Transiciones directas del FSM de ventana (sección 6.1), transiciones
-  globales de barra de acción/fullscreen y resolución de intercambios 1-a-1:
-  `planTransition(state, direction, assignments)` (o equivalente). El swap de
-  bloque 1 ↔ N ya tiene su función pura `planGroupSwap`.
-- `planResize(assignments, focusedWindow, direction, resizeStep, minFrame)`
-  puro: devuelve `noop` o los nuevos `rect` para el foco y todas las ventanas
-  adyacentes afectadas, con delta recortado a mínimos, área útil y huecos.
-  Debe aceptar tanto `delta = resizeStep` (teclado) como `delta` variable del
-  arrastre del ratón y soportar dos ejes simultáneos (esquinas). Incluye
-  metadatos de recorte para la UI (`requested`, `applied`, `limited`,
-  `reason: 'screen' | 'minFrame' | 'gap'`, `edge`, ventanas limitantes) que
-  alimentan la señalización de límite de la sección 6.5.
-- `planMouseResize(snapshot, focusedWindow, edges, delta, minFrame)` o
-  reutilizar `planResize` con snapshot: calcula rects nuevos para foco y
-  vecinos durante `Super` + clic y arrastrar en modo resize (sección 6.6).
+- Transiciones directas (`§6.1`, `§6.4`, R15):
+  - `slotState(slot)` devuelve el estado básico (`LEFT`, `RIGHT`, `TOP`,
+    `BOTTOM`, `TL`, `TR`, `BL`, `BR`) de una ranura canónica, o `null` para las
+    12 ranuras no básicas.
+  - `planTransition(assignments, focusedWindow, direction, state, minFrame,
+    area, gap)` aplica la tabla direccional de §6.1. `direction` es
+    `'left'|'right'|'up'|'down'` y `state` es el estado de la ventana enfocada
+    (`slotState(...)`, `'MAXIMIZED'`, `'FLOATING'`, `'CUSTOM'` o `null` para
+    derivarlo de la asignación). Devuelve:
+    - `{type: 'maximize'|'minimize'|'unsnap', window}` para las celdas de
+      acción;
+    - `{type: 'noop', reason}` (`floating`, `minimized`, `noTransition`,
+      `direction`, `sameSlot`) o el resultado de `planSnap` (`reject`,
+      `assign`, `swap`, `blockSwap`, `evict`) anotado con `from` y
+      `targetSlot` cuando la celda apunta a una ranura.
+  - `layoutZoneForSlot(slot)` devuelve `{layout, zone}` del primer layout que
+    contiene la ranura (para reutilizar `applySnap`).
+  - `assignmentRect(assignment, area, gap)` devuelve el `rect` efectivo de una
+    asignación (`rect` si `resized`, si no `slotRect`).
+- Redimensionado con adyacentes (`§6.5`, `§6.6`, R16/R17):
+  - `planResize(assignments, focusedWindow, deltas, minFrame, area, gap)`
+    puro. `deltas` es `{left?, right?, up?, down?}` en píxeles con signo
+    (positivo = el foco crece por ese borde; negativo = encoge; un esquina
+    combina dos ejes). Soporta teclado (`delta = resizeStep`) y ratón (delta
+    variable desde el snapshot). Devuelve:
+    - `type: 'resize' | 'noop'`;
+    - `rects: [{window, rect}]` con el foco y las ventanas adyacentes
+      modificadas (solo si `resize`);
+    - `focusedRect`;
+    - `requested` / `applied` por borde;
+    - `limited: bool` y `reasons: [{edge, reason: 'screen'|'minFrame'|'gap',
+      windows: []}]` con el borde limitante y las ventanas implicadas.
+  - `mouseResizeEdges(rect, pos)` deduce los bordes/esquinas del gesto de
+    ratón replicando la gravedad de `MouseResize` de KWin (tercios en las
+    bandas superior/inferior, mitades en la banda central), y
+    `mouseResizeDeltas(edges, dx, dy)` convierte el desplazamiento del cursor
+    en `deltas` con signo para `planResize` (`left`/`up` invierten el signo del
+    cursor; `right`/`down` lo conservan).
+  - El redimensionado con ratón reutiliza `planResize` con un snapshot de los
+    rects efectivos al iniciar el gesto (§6.6); `main.qml` aplica el preview en
+    cada paso y persiste o restaura el snapshot al soltar.
 
 ### 9.3 Componentes
 
@@ -847,19 +976,59 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 - `contents/ui/main.qml` (FSM de UI con `uiState`/`dispatch`, picker
   `Meta+Z`, hover sobre maximizar, arrastre a banda superior, aplicación de
   snap con `planSnap`, Snap Assist/menú de huecos, decisión KRunner, config y
-  conexiones KWin).
+  conexiones KWin; transiciones `Super+flecha` con `planTransition`,
+  redimensionado `Super+Shift+flecha` con `planResize`, sesión de
+  redimensionado con ratón y `LimitHint` como overlay `QuickWindow.Window`
+  transparente al input integrado en el propio `main.qml`, no enfocable y
+  ajeno al FSM de UI). El `PlasmaCore.Dialog` del selector usa
+  `outputOnly: false` para recibir clics en Wayland.
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
-- `scripts/install.sh` (con `--replace-old` para deshabilitar
-  `win11-snap-overlay` sin borrar archivos), `scripts/uninstall.sh`.
+- `scripts/native-arrows.sh` (con `takeover`, `restore`, `reset-script` y
+  `auto-restore`): libera o restaura las seis acciones nativas de KWin en
+  conflicto con `Super+flecha` y `Super+Shift+flecha` usando `KGlobalAccel`
+  por D-Bus (`gdbus`) y el respaldo en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`;
+  `reset-script` da de baja todas las acciones `Dinamic Win11 Tiling:*` del
+  componente `kwin` (manifiesto propio, claves de `kglobalshortcutsrc` y
+  `allActionsForComponent`) para que se registren *fresh* con su secuencia
+  declarada y no hereden `none` persistidos por `Autoloading`; `restore`
+  reintenta hasta que el script descargado libera las teclas y conserva el
+  respaldo si el atajo no se pudo recuperar; `auto-restore` comprueba tras una
+  pausa breve si faltan los archivos del script o `dinamic-win11-tilingEnabled`
+  es `false`, descarga el script con `unloadScript`, llama a `reset-script` y
+  restaura los nativos (y deja `Enabled=false` si faltan los archivos).
+- `scripts/restore-watch.sh` (con `install` y `remove`): copia
+  `native-arrows.sh` a `${XDG_DATA_HOME:-$HOME/.local/share}/dinamic-win11-tiling/`
+  e instala/retira las unidades de usuario
+  `dinamic-win11-tiling-restore.path` + `.service` en
+  `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`; la unidad `.path` vigila
+  el directorio `kwin/scripts` y `kwinrc`, y el servicio ejecuta
+  `native-arrows.sh auto-restore`. Si `systemctl --user` falla se avisa sin
+  abortar la instalación.
+- `scripts/install.sh` deshabilita primero cualquier instancia previa del
+  script (`kwriteconfig6` + `reconfigure`), fuerza su descarga con
+  `org.kde.kwin.Scripting.unloadScript` y espera a `isScriptLoaded=false`;
+  después llama a `reset-script`, copia los archivos, toma o conserva los
+  atajos nativos, vuelve a habilitar con `reconfigure` e instala el vigilante
+  de `restore-watch.sh`. `--keep-native-arrows` omite la toma de control y
+  `--replace-old` deshabilita `win11-snap-overlay` sin borrar archivos.
+  Al iniciar una reinstalación retira antes el vigilante para evitar carreras.
+  `scripts/uninstall.sh` retira primero el vigilante, deshabilita y descarga el
+  script, ejecuta `reset-script`, elimina los archivos, restaura los atajos
+  nativos y borra el ayudante copiado. Si el complemento se reactiva desde
+  Ajustes tras una desactivación, hay que repetir `mise run install` para
+  volver a liberar los atajos nativos.
+- `contents/ui/main.qml` registra cada conexión de señal de ventana en
+  `signalBindings` (`connectSignal`), las desconecta al retirar una ventana
+  (`disconnectWindow`) y en `Component.onDestruction`, y conserva los guards
+  `if (!root) return` como defensa adicional; así una recarga/descarga no deja
+  callbacks de señales de ventanas apuntando a un `root` destruido.
 - `README.md`, `LICENSE`.
 
-**Pendiente (diferido al siguiente corte):**
+**Pendiente para cortes posteriores:**
 
-- `contents/ui/LimitHint.qml` (o integrado en `main.qml`): resaltado rojo del
-  borde limitante y mensaje transitorio de límite (sección 6.5), junto con la
-  integración de las transiciones/atajos de ventana y del redimensionado con
-  teclado/ratón (secciones 6.1, 6.4, 6.5 y 6.6).
+- Barra de acción global (sección 6.2) y transiciones de fullscreen.
 
 ### 9.4 Referencias de implementación
 
@@ -873,16 +1042,20 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 24 tests en `tests/logic.test.mjs`, todos pasan con
+- Estado actual: 36 tests en `tests/logic.test.mjs`, todos pasan con
   `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
   ciclado de zonas, ocupación/Snap Assist, coerción de config, catálogo de
   ranuras canónicas y solapes, `planSnap` (libre, no-op, rechazo por mínimo,
   swap 1-a-1 con y sin rect redimensionado, evict, reservas minimizadas
-  desplazadas, swap de bloque 1 ↔ N y fallback), y `postSnapDecision`
+  desplazadas, swap de bloque 1 ↔ N y fallback), `postSnapDecision`
   (KRunner en ventana única, menú de huecos con/sin candidatas y primer
-  acople).
+  acople), `slotState`/`layoutZoneForSlot`/`planTransition` (tabla direccional
+  completa, swap por defecto `TR ↔ BR`, block swap y evict desde `MAXIMIZED`),
+  `assignmentRect`/`planResize` (expansión libre, límites de pantalla, cadena
+  de vecinos, `minFrame`, `snapGap`, encogido, esquinas de dos ejes, ámbitos) y
+  `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre).
 - Validado en sesión virtual KWin 6.3.6 (Wayland, pantalla virtual
   1280×720): carga del script, picker `Meta+Z` con selección de layout/zona y
   `Return`/`Escape`, apertura/cierre de picker por hover, arrastre a banda
@@ -890,9 +1063,23 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   tarjetas, colocación por tarjeta/dígito, cierre por `Escape` y al abrirse
   otra ventana, geometría final exacta y apertura de KRunner mediante
   `DBusCall`. No hay suite automatizada de UI en el repositorio.
-- Pendiente: tests de transiciones del FSM de ventana (6.1) y discrepancia
-  `TR ↔ BR` (§12), swaps (6.4), redimensionado por teclado y ratón (6.5 y
-  6.6), barra de acción global y reglas R1–R18 restantes.
+- Pendiente de validación en vivo por el usuario (tras `mise run install` en
+  su sesión KWin): atajos `Super+flecha`/`Super+Shift+flecha` con las seis
+  acciones nativas liberadas por el instalador, resize con ratón y aviso
+  visual de límite. Pendientes para cortes posteriores: barra de acción
+  global, fullscreen y reglas R1–R18 restantes.
+- La resolución del conflicto de atajos nativos se valida con un servicio
+  D-Bus simulado de `KGlobalAccel` en una sesión aislada (`native-arrows.sh
+  takeover`/`restore`/`reset-script`/`auto-restore`, incluyendo respaldo,
+  conflictos, reintentos y baja de acciones `Dinamic Win11 Tiling:*` con
+  `none` persistido) y con el flujo de `install.sh`/`uninstall.sh` y de
+  `restore-watch.sh` (`systemctl` simulado) sin tocar la sesión KWin real.
+- Corrección del registro de atajos y del ciclo de vida pendiente de
+  validación en vivo tras el siguiente `mise run install`: comprobar que
+  `Super+flecha`, `Super+Shift+flecha`, picker/Assist y `Meta+Z` quedan con
+  atajo aunque `kglobalshortcutsrc` tuviera `none`, y que eliminar/desactivar
+  el complemento o ejecutar `mise run uninstall` restaura los seis atajos
+  nativos.
 - Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
   sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
   ventanas (1-a-1 y por bloque 1 ↔ N) ocurren por defecto con la misma tecla de
@@ -987,7 +1174,93 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   señalización transitoria de límite: resaltado rojo del borde limitante y
   mensaje breve («Límite de pantalla», «Tamaño mínimo», «Separación mínima»)
   en teclado y ratón, como overlay interno no enfocable que no altera el FSM.
+- **Pregunta §12.1 resuelta (2026-12-19) — grafo de transiciones completo:**
+  se añaden a §6.1 y al diagrama §6 las flechas que faltaban para hacer el
+  grafo simétrico: `TR ↔ BR`, `TR ↔ TL`, `TL ↔ BL`, `TL ↔ TR`, `BL ↔ BR`,
+  `BL ↔ TL`, `BR ↔ BL`, `BR ↔ TR`, y `TOP ↔ BOTTOM` (`↓`/`↑`), además de
+  explicitar `FLOATING` por `Super+flecha` (`←→` mitades, `↑` maximizar, `↓`
+  minimizar). La tabla de §6.1 pasa a ser direccional por estado. El swap
+  `TR ↔ BR` de §6.4 deja de ser una excepción y aplica la regla general de
+  destino ocupado. `MAXIMIZED ↓` y `BOTTOM ↓` restauran/desacoplan a
+  `FLOATING`; en `MAXIMIZED` con asignación suspendida se retira la asignación
+  y se restaura `restoreRect`.
 
+- **Implementación de transiciones, resize y `LimitHint` (2026-12-19):**
+  - `planTransition` delega el destino de ranura en `planSnap`, de modo que el
+    swap 1-a-1, el swap de bloque y el fallback R4 son la regla general para
+    todo destino ocupado; `MAXIMIZED ↓` y ranuras no básicas ↓ devuelven
+    `unsnap` (en `MAXIMIZED` con asignación suspendida se retira y se restaura
+    `restoreRect`).
+  - `LimitHint` se integra como `QuickWindow.Window` transparente al input en
+    `main.qml` (no se crea un `LimitHint.qml` separado): resaltado rojo de
+    3 px sobre el borde recortado del foco y, si el tope es `minFrame` de una
+    o varias vecinas, también sobre el borde opuesto de esas vecinas; etiqueta
+    breve con el primer motivo («Límite de pantalla», «Tamaño mínimo» o
+    «Separación mínima»), visible ~600 ms y reiniciable con cada paso
+    recortado. No altera `uiState` ni entra en el registro de ventanas.
+  - El resize con teclado usa `planResize` con un delta de `resizeStep` % del
+    área útil en la dimensión de la flecha (mínimo 1 px) y persiste foco y
+    vecinos con `resized: true` y escrituras `writeSnapGeometry`.
+  - El resize con ratón deduce los bordes arrastrados replicando la gravedad
+    `MouseResize` de KWin (`mouseResizeEdges`) y los deltas con signo
+    (`mouseResizeDeltas`); mantiene un snapshot de los `rect` efectivos al
+    iniciar el gesto, actualiza foco y vecinos en tiempo real con
+    `interactiveMoveResizeStepped` y sondeo de 16 ms, refleja el preview en las
+    asignaciones vivas, muestra `LimitHint` mientras haya recorte y al soltar
+    persiste los `rect` finales con reafirmación R13. El `Esc` de KWin restaura
+    la geometría inicial del foco antes de `interactiveMoveResizeFinished`; si
+    se detecta esa restauración tras haber habido cambios, se restauran todas
+    las ventanas y asignaciones del snapshot. Cierres de ventana, cambios de
+    pantalla/escritorio o desactivar `mouseResizeEnabled` también restauran el
+    snapshot.
+- **Conflictos de atajos nativos de KWin (2026-12-19):** se sustituye la
+  limitación anterior que dejaba el conflicto a la reasignación manual del
+  usuario. `scripts/install.sh` toma por defecto `Super+flecha` y
+  `Super+Shift+flecha`: libera con `KGlobalAccel.setForeignShortcutKeys` las
+  seis acciones nativas `Window Quick Tile Left/Right/Top/Bottom` y
+  `Window to Previous/Next Screen`, guarda sus atajos previos en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`
+  y `scripts/uninstall.sh` los restaura cuando el script ya está descargado.
+  `--keep-native-arrows` conserva los atajos nativos. El script mantiene sus
+  secuencias (§6.1/§6.5) y no altera el tileo nativo por ratón, botones ni los
+  métodos nativos de minimizar/fullscreen. Motivo: KGlobalAccel descarta la
+  secuencia duplicada y las acciones del script quedaban con `none`
+  (transiciones y resize `←`/`→` no llegaban a registrarse). Además se
+  corrige la descarga en caliente: los callbacks de señales de ventana
+  (`connectWindow`) comprueban `if (!root) return` para no lanzar
+  `TypeError ... of null` cuando el script se descarga con ventanas vivas, y
+  el instalador fuerza descarga/recarga para que los atajos se registren tras
+  liberar los nativos.
+- **Atajos del script en `none` y eliminación fuera de `uninstall.sh`
+  (corrección 2026-12-19):** sustituye la suposición anterior de que bastaba
+  liberar los atajos nativos y recargar para que las acciones del script
+  tomaran su secuencia. KGlobalAccel con `Autoloading` devuelve las claves
+  persistidas de cualquier acción no *fresh* aunque `ShortcutHandler` declare
+  otra secuencia; un `none` previo (de la primera versión con conflicto o de
+  teclas transitorias) dejaba sin atajo `Move window ←/↑/→/↓`, `Resize window
+  ←/→`, `Show snap layouts` y picker/Assist. Ahora:
+  - `native-arrows.sh reset-script` localiza las acciones
+    `Dinamic Win11 Tiling:*` (manifiesto, claves de `kglobalshortcutsrc` y
+    `allActionsForComponent`) y las da de baja con
+    `KGlobalAccel.unregister` antes de volver a cargar el script.
+  - `install.sh` deshabilita, fuerza `unloadScript` por D-Bus y espera
+    `isScriptLoaded=false`; luego limpia, copia, toma/restaura nativos,
+    habilita, recarga e instala el vigilante. `uninstall.sh` hace la secuencia
+    inversa y además descarga/limpia antes de restaurar los nativos.
+  - Para cubrir la eliminación desde Ajustes de KDE/KPackage o el borrado
+    directo (que no ejecutan `uninstall.sh` y dejan el script cargado en
+    memoria y `Enabled=true`), `restore-watch.sh` instala una unidad de
+    usuario systemd `.path` + `.service` (`dinamic-win11-tiling-restore`) que
+    vigila `kwin/scripts` y `kwinrc` y ejecuta `auto-restore` tras una pausa
+    breve: descarga forzada, `reset-script`, restauración de los nativos y
+    `Enabled=false` si faltan los archivos.
+  - `main.qml` registra las conexiones de señales de ventana en
+    `signalBindings`, las desconecta en `windowRemoved` y en
+    `Component.onDestruction`, y conserva los guards `if (!root) return`; esto
+    sustituye la protección solo por guards y evita que callbacks de una
+    instancia descargada sigan disparándose sobre un `root` nulo. Las
+    conexiones ya filtradas por versiones antiguas sin desconexión pueden
+    persistir hasta cerrar esas ventanas o reiniciar KWin/sesión.
 - **Implementación del corte UI (2026-12-19):** el FSM de UI usa un único
   `uiState` y `dispatch(event, payload)`; KRunner se invoca con `DBusCall`
   (`org.kde.krunner` `/App` `org.kde.krunner.App` `display`); los defaults y
@@ -997,6 +1270,17 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   para §5.5/R18), y `reassertTick` limpia `tile`/`maximizeMode` en cada pasada
   de reafirmación (R13). La discordancia `TR ↔ BR` de §6.1 frente a §6.4 se
   anota como pendiente en §12 antes de implementar las transiciones.
+- **Input del selector en Wayland (corrección 2026-12-19):** sustituye el
+  uso de `outputOnly: true` en el `PlasmaCore.Dialog` del picker, heredado de
+  la suposición de que solo afectaba a X11. En Plasma 6.3 (`libplasma`
+  `Plasma/6.3`, `src/plasmaquick/dialog.cpp`), `type: OnScreenDisplay` con
+  `outputOnly: true` marca la ventana con `Qt::WindowTransparentForInput`: el
+  selector se veía, pero todos los clics lo atravesaban y el `MouseArea` de
+  `LayoutCard` nunca recibía `onClicked`. El flujo de banda superior seguía
+  funcionando porque sondea el cursor y aplica al soltar sin clics sobre el
+  overlay. El diálogo principal pasa a `outputOnly: false`; los overlays
+  auxiliares (`previewOverlay`, `limitHintOverlay`) conservan su
+  transparencia al input.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1026,14 +1310,33 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 6. **Resuelta (sí):** SRS validado antes de implementar `main.qml`.
 7. **Resuelta:** remoto `origin` y `gh` autenticado configurados; pendiente
    publicar cada rama y abrir su Pull Request hacia `develop`.
+8. **Resuelta (2026-12-19) — discrepancia `TR ↔ BR`:** se completa el grafo de
+   transiciones directas (§6.1, diagrama §6 y §11) añadiendo las flechas que
+   faltaban entre cuadrantes y mitades (`TR ↓ → BR`, `BR ↑ → TR`, `TR ← → TL`,
+   `TL → → TR`, `TL ↓ → BL`, `BL ↑ → TL`, `BL → → BR`, `BR ← → BL`,
+   `TOP ↓ → BOTTOM`, `BOTTOM ↑ → TOP`) y documentando `FLOATING` por
+   `Super+flecha`. El ejemplo canónico `TR ↔ BR` de §6.4 es la regla general
+   de destino ocupado, no una excepción de swap.
+9. **Resuelta (2026-12-19) — conflicto con atajos nativos de KWin:** KGlobalAccel
+   no permite dos acciones con la misma secuencia y las transiciones
+   `Super+flecha` junto al resize `Super+Shift+←/→` quedaban sin registrar
+   frente a `Window Quick Tile ...` y `Window to Previous/Next Screen`. Se
+   resuelve en el instalador: toma de control por defecto con respaldo y
+   restauración al desinstalar, y `--keep-native-arrows` como alternativa sin
+   tocar los atajos nativos (§2, §9.3, §11).
+
+10. **Resuelta (2026-12-19) — atajos del script en `none` y restauración al
+    eliminar/desactivar el complemento:** KGlobalAccel con `Autoloading`
+    conserva entradas `none` no *fresh*; se resuelve con `reset-script`
+    (`unregister`) antes de cada carga y con descarga forzada
+    (`unloadScript`) verificada por `isScriptLoaded`. La eliminación por
+    KCM/KPackage o borrado directo y la desactivación en `kwinrc` se cubren
+    con el vigilante systemd de usuario (`restore-watch.sh` →
+    `auto-restore`), que restaura los atajos nativos y limpia el estado
+    huérfano; `mise run uninstall` sigue siendo la vía explícita. Las
+    conexiones de señales de ventana se desconectan al retirar ventanas y en
+    `Component.onDestruction` (`signalBindings`).
 
 ### Pendientes
 
-1. **Discrepancia de transiciones `TR ↔ BR` (a confirmar antes de implementar
-   el FSM de ventana):** la tabla de §6.1 (y el diagrama de §6) lista
-   `TR → TOP, RIGHT` sin `Super+↓`, mientras que el ejemplo canónico de §6.4
-   indica que `Super+↓` desde `TR` intercambia `TR ↔ BR` (y `Super+↑` desde
-   `BR` deshace el intercambio) en lugar de ir a `RIGHT`. Hay que decidir si
-   se añaden `TR ↔ BR`/`BR ↔ TR` a §6.1 y al diagrama con prioridad de swap o
-   si se ajusta el ejemplo de §6.4. No afecta al corte UI actual, que difiere
-   las transiciones.
+Ninguna. No hay preguntas abiertas que bloqueen la implementación.

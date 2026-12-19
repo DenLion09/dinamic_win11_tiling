@@ -4,9 +4,9 @@ Registro de requisitos y decisiones de diseño para un script de KWin que
 reproduce el tiling de Windows 11 (Snap Layouts, selector de zonas, Snap
 Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
-- **Estado:** diseño validado por el usuario el 2026-12-19 (preguntas 4, 5 y 6
-  resueltas). `contents/code/logic.js` está escrito y testeado y
-  `contents/ui/main.qml` queda desbloqueado para implementación.
+- **Estado:** diseño validado por el usuario el 2026-12-19 (todas las
+  preguntas abiertas resueltas). `contents/code/logic.js` está escrito y
+  testeado; `contents/ui/main.qml` queda desbloqueado para implementación.
 - **Fecha:** 2026-12-19
 - **Proyecto:** `dinamic-win11-tiling`
 - **Repositorio:** `~/trabajo/dinamic_win11_tiling`
@@ -517,6 +517,17 @@ adyacentes.
   - respeta el tamaño mínimo de todas las ventanas afectadas (`minFrame`),
   - conserva los huecos `snapGap`.
   Si el máximo calculado es 0, la operación es no-op.
+- **Aviso de límite:** cuando el paso solicitado se recorta (`aplicado > 0` pero
+  menor que `resizeStep`) o el máximo es 0, se muestra una señalización
+  transitoria: el borde limitante se resalta en rojo (trazo de ~2–3 px sobre el
+  borde del foco y de la ventana vecina implicada si el tope es su `minFrame`) y
+  aparece un mensaje breve junto a él («Límite de pantalla», «Tamaño mínimo» o
+  «Separación mínima»). Se oculta a los ~600 ms, se reinicia con cada pulsación
+  recortada y desaparece al cambiar de ventana/escritorio/pantalla o al iniciar
+  otro gesto. Es un overlay interno no enfocable y click-through,
+  independiente del overlay selector: no cambia el estado del FSM de UI (sigue
+  en `IDLE`), no entra en el registro de ventanas ni acepta eventos. Si el paso
+  completo cabe sin recorte, no se muestra aviso.
 - **Reversibilidad:** para devolver espacio se enfoca la ventana vecina y se
   expande en dirección contraria (no hay un comando separado de «encoger»).
 - **Intercambio posterior:** el swap de la sección 6.4 intercambia las
@@ -554,6 +565,10 @@ ajustar también a las ventanas adyacentes, igual que R16.
 - **Vecinos múltiples:** si el borde tocado coincide con varias ventanas (por
   ejemplo `LEFT` contra `TR` y `BR`), todas reciben el mismo delta y el
   recorte se hace al mínimo común para que el borde siga recto.
+- **Aviso de límite:** reutiliza la señalización de la sección 6.5 (resaltado
+  rojo del borde/vecino limitante y mensaje breve) mientras el arrastre esté
+  recortado por un límite; se oculta al soltar, cancelar o si el delta vuelve a
+  cero.
 - **Actualización:** las escrituras de geometría se hacen de forma inmediata o
   limitada por frame, no con el retardo de R13; al terminar
   (`interactiveMoveResizeFinished`) se aplica una última reafirmación (R13).
@@ -705,7 +720,8 @@ registro.
   del área útil, respetando `minFrame` y `snapGap`. El resultado se guarda como
   `rect` efectivo con `resized: true`; un nuevo snap canónico o un `unsnap`
   reemplazan o descartan ese tamaño personalizado, mientras que el swap
-  intercambia los `rect` efectivos (R15).
+  intercambia los `rect` efectivos (R15). Si el paso se recorta o es no-op por
+  límite, se muestra la señalización de límite de la sección 6.5.
 - **R17. Redimensionado con ratón en tiling.** `Super` + clic y arrastrar
   (`mode = resize`; en el entorno de referencia el botón por defecto de KWin es
   el derecho, y se cubre igualmente el izquierdo si está configurado para
@@ -780,7 +796,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   devuelve `noop` o los nuevos `rect` para el foco y todas las ventanas
   adyacentes afectadas, con delta recortado a mínimos, área útil y huecos.
   Debe aceptar tanto `delta = resizeStep` (teclado) como `delta` variable del
-  arrastre del ratón y soportar dos ejes simultáneos (esquinas).
+  arrastre del ratón y soportar dos ejes simultáneos (esquinas). Incluye
+  metadatos de recorte para la UI (`requested`, `applied`, `limited`,
+  `reason: 'screen' | 'minFrame' | 'gap'`, `edge`, ventanas limitantes) que
+  alimentan la señalización de límite de la sección 6.5.
 - `planMouseResize(snapshot, focusedWindow, edges, delta, minFrame)` o reutilizar
   `planResize` con snapshot: calcula rects nuevos para foco y vecinos durante
   `Super` + clic y arrastrar en modo resize (sección 6.6).
@@ -799,7 +818,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   parcial o minimizada; rechazo por tamaño mínimo; invalidación de `lastSlot`;
   ocupación al 85 %; conservación de `restoreRect` en saltos y swaps;
   redimensionado con `Super+Shift` afectando uno y varios vecinos, sin solapes,
-  con límites de mínimo/área útil y no-op en bordes; resize con ratón desde
+  con límites de mínimo/área útil y no-op en bordes; metadatos `limited` y
+  `reason` (`screen`/`minFrame`/`gap`) con y sin recorte parcial, y sin aviso
+  cuando el paso cabe completo; resize con ratón desde
   borde/esquina, vecinos múltiples, cancelación con `Esc`, commit al soltar y
   no interferencia con el overlay/Snap Assist; decisión tras acoplar: única
   ventana → KRunner, varias con huecos → menú de huecos con y sin candidatas,
@@ -811,6 +832,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 - `contents/ui/main.qml` (FSM de UI y servicios KWin).
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
+- `contents/ui/LimitHint.qml` (o integrado en `main.qml`): resaltado rojo del
+  borde limitante y mensaje transitorio de límite (sección 6.5).
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
 - `scripts/install.sh` (con `--replace-old` confirmado para deshabilitar
   `win11-snap-overlay` sin borrar archivos), `scripts/uninstall.sh`.
@@ -842,7 +865,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   transición y sin modificador extra; `Super+Shift+flecha` y `Super` + clic y arrastrar
   (`mode = resize`) redimensionan foco y adyacentes sin solapes y respetando
   mínimos; un gesto de resize sobre `ZONED` no abre picker/Snap Assist ni
-  dispara snap por banda superior; Snap Assist ocupa zonas vacías; al acoplar por
+  dispara snap por banda superior; cuando `Super+Shift+flecha` o el arrastre con
+  ratón se recorta por un límite, se resalta el borde implicado en rojo y se
+  muestra el mensaje breve sin bloquear la interacción; Snap Assist ocupa zonas vacías; al acoplar por
   primera vez a una zona (`FLOATING`/`MAXIMIZED` → `ZONED`), si la ventana es
   la única abierta en el escritorio actual y mismo monitor se abre KRunner y
   si hay más ventanas se abre el menú de huecos (con tarjetas si hay
@@ -922,6 +947,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `restoreRect`; es reversible (ej. `LEFT` ↔ `RIGHT` con `TR`+`BR` →
   `TL`+`BL`) y tiene prioridad sobre evict. Si no se cumplen las condiciones,
   se mantiene el fallback R4.
+- **Pregunta 3 resuelta — convención de resize y aviso de límite:** se mantiene
+  la convención (la flecha indica crecimiento, paso `resizeStep` configurable,
+  sin comando explícito de encoger; deshacer expandiendo al vecino). Se añade
+  señalización transitoria de límite: resaltado rojo del borde limitante y
+  mensaje breve («Límite de pantalla», «Tamaño mínimo», «Separación mínima»)
+  en teclado y ratón, como overlay interno no enfocable que no altera el FSM.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -937,6 +968,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
    en ranuras canónicas respetando `minFrame`, `W` ocupa el destino y los
    ocupantes se reparten la ranura origen conservando su posición relativa
    (sección 6.4, R15); si no se cumplen las condiciones, fallback R4.
+3. **Resuelta:** se mantiene la convención de redimensionado (flecha = crecer,
+   pasos de `resizeStep`, sin comando explícito de encoger; reversibilidad
+   expandiendo al vecino) y se añade señalización de límite con resaltado rojo
+   y mensaje breve (sección 6.5).
 4. **Resuelta (sí):** gesto de resize en Plasma/KWin confirmado; R17 se activa
    con cualquier `mode = resize` (`Super+clic derecho` por defecto en este
    entorno sin `MouseBindings` personalizados; `Super+clic izquierdo` si se
@@ -950,7 +985,4 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### Pendientes
 
-3. Validar la convención de redimensionado: la flecha indica la dirección en
-   la que crece el foco, el borde se desplaza en pasos de `resizeStep` y para
-   devolver espacio se expande el vecino en sentido contrario; confirmar si se
-   desea también un comando explícito de encoger o un paso distinto.
+Ninguna. Todas las preguntas abiertas del SRS quedan resueltas.

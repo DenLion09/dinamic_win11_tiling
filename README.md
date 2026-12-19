@@ -95,11 +95,13 @@ Con una ventana acoplada enfocada, usa **`Super` + flecha**:
 
 - **`Super+Shift` + flecha**: la flecha indica hacia dónde crece la ventana
   enfocada. Las ventanas vecinas que tocan ese borde se ajustan para dejarle
-  espacio, sin solaparse ni salirse de la pantalla.
-- **`Super` + clic izquierdo y arrastrar**: redimensiona la ventana acoplada y
+  espacio, sin solaparse ni salirse de la pantalla. Si el paso llega a un
+  límite, el borde implicado se resalta en rojo con un mensaje breve.
+- **`Super` + clic y arrastrar**: redimensiona la ventana acoplada y
   sus vecinas en tiempo real, como en KWin normal pero manteniendo el diseño.
   Soltar guarda el nuevo tamaño; `Esc` cancela. En ventanas flotantes se
-  mantiene el comportamiento nativo.
+  mantiene el comportamiento nativo. Al llegar a un límite se muestra el mismo
+  resaltado rojo y mensaje.
 
 ### Maximizar, minimizar y pantalla completa
 

@@ -176,6 +176,101 @@ function rectsNearlyEqual(a, b, tolerance) {
 }
 
 // --------------------------------------------------------------------------
+// Canonical slots (twelfths of the work area)
+// --------------------------------------------------------------------------
+//
+// Every zone of every layout normalises to one of these 20 slots. A slot is
+// (gx, gy, gw, gh) in twelfths; pixel geometry always comes from zoneRect,
+// so gaps and pixel rounding stay identical for every trigger (picker,
+// hover, drag band, Snap Assist).
+
+var SLOTS = [
+    { id: "Lhalf",        gx: 0, gy: 0,  gw: 6,  gh: 12 },
+    { id: "Lthird",       gx: 0, gy: 0,  gw: 4,  gh: 12 },
+    { id: "Cthird",       gx: 4, gy: 0,  gw: 4,  gh: 12 },
+    { id: "Rthird",       gx: 8, gy: 0,  gw: 4,  gh: 12 },
+    { id: "Lwide",        gx: 0, gy: 0,  gw: 8,  gh: 12 },
+    { id: "RtopThird",    gx: 8, gy: 0,  gw: 4,  gh: 6 },
+    { id: "RbottomThird", gx: 8, gy: 6,  gw: 4,  gh: 6 },
+    { id: "Rwide",        gx: 4, gy: 0,  gw: 8,  gh: 12 },
+    { id: "LtopThird",    gx: 0, gy: 0,  gw: 4,  gh: 6 },
+    { id: "LbottomThird", gx: 0, gy: 6,  gw: 4,  gh: 6 },
+    { id: "Rhalf",        gx: 6, gy: 0,  gw: 6,  gh: 12 },
+    { id: "TL",           gx: 0, gy: 0,  gw: 6,  gh: 6 },
+    { id: "TR",           gx: 6, gy: 0,  gw: 6,  gh: 6 },
+    { id: "BL",           gx: 0, gy: 6,  gw: 6,  gh: 6 },
+    { id: "BR",           gx: 6, gy: 6,  gw: 6,  gh: 6 },
+    { id: "Top",          gx: 0, gy: 0,  gw: 12, gh: 6 },
+    { id: "Bottom",       gx: 0, gy: 6,  gw: 12, gh: 6 },
+    { id: "Lquarter",     gx: 0, gy: 0,  gw: 3,  gh: 12 },
+    { id: "Cwide",        gx: 3, gy: 0,  gw: 6,  gh: 12 },
+    { id: "Rquarter",     gx: 9, gy: 0,  gw: 3,  gh: 12 }
+];
+
+function slotKey(slot) {
+    return slot ? slot.gx + "," + slot.gy + "," + slot.gw + "," + slot.gh : "";
+}
+
+function sameSlot(a, b) {
+    return !!a && !!b && a.gx === b.gx && a.gy === b.gy
+        && a.gw === b.gw && a.gh === b.gh;
+}
+
+// Canonical slot at exactly those twelfths, or null when it is not one of
+// the 20 slots (the block swap refuses mappings outside the catalogue).
+function slotAt(gx, gy, gw, gh) {
+    for (var i = 0; i < SLOTS.length; i++) {
+        var s = SLOTS[i];
+        if (s.gx === gx && s.gy === gy && s.gw === gw && s.gh === gh) {
+            return s;
+        }
+    }
+    return null;
+}
+
+// Canonical slot of a layout zone, or null for unknown layouts/zones.
+function slotOf(layoutIndex, zoneId) {
+    var zone = zoneOf(layoutIndex, zoneId);
+    if (!zone) {
+        return null;
+    }
+    return slotAt(Math.round(zone.fx * 12), Math.round(zone.fy * 12),
+        Math.round(zone.fw * 12), Math.round(zone.fh * 12));
+}
+
+// Screen-space rect of a canonical slot (same rounding and gap as zones).
+function slotRect(slot, area, gap) {
+    if (!slot) {
+        return null;
+    }
+    return zoneRect(area, {
+        fx: slot.gx / 12, fy: slot.gy / 12,
+        fw: slot.gw / 12, fh: slot.gh / 12
+    }, gap);
+}
+
+// Do two slots share positive area? Slots are grid aligned, so comparing
+// their twelfths is exact.
+function slotsOverlap(a, b) {
+    if (!a || !b) {
+        return false;
+    }
+    return a.gx < b.gx + b.gw && b.gx < a.gx + a.gw
+        && a.gy < b.gy + b.gh && b.gy < a.gy + a.gh;
+}
+
+function slotContains(outer, inner) {
+    return !!outer && !!inner
+        && inner.gx >= outer.gx && inner.gy >= outer.gy
+        && inner.gx + inner.gw <= outer.gx + outer.gw
+        && inner.gy + inner.gh <= outer.gy + outer.gh;
+}
+
+function slotArea(slot) {
+    return slot ? slot.gw * slot.gh : 0;
+}
+
+// --------------------------------------------------------------------------
 // Cards grid
 // --------------------------------------------------------------------------
 
@@ -295,6 +390,295 @@ function occupiesAnyZone(layoutIndex, area, gap, rect, fraction) {
         }
     }
     return false;
+}
+
+// A minimized assignment is a reservation: invisible to occupancy, swaps
+// and fits, and displaced by any snap touching its slot (R8).
+function isReservedMinimized(assignment) {
+    return !!(assignment && assignment.reservedMinimized);
+}
+
+// Decision after the first snap of a window into a zone (sections 5.5, R18).
+// `windows` lists user windows of the snapped window's desktop and monitor
+// (including the snapped one unless flagged out); `settings` carries
+// snapAssist, finderOnAlone, screenName and desktopId. Returns "finder",
+// "gaps" or "none".
+function postSnapDecision(snappedWindow, windows, emptyZones, settings, isFirstSnap) {
+    if (!isFirstSnap) {
+        return "none";
+    }
+    var s = settings || {};
+    var list = windows || [];
+    var count = 0;
+    for (var i = 0; i < list.length; i++) {
+        var w = list[i];
+        if (!w || w.isUserWindow === false) {
+            continue;
+        }
+        if (s.screenName !== undefined && w.screenName !== s.screenName) {
+            continue;
+        }
+        if (s.desktopId !== undefined && !w.onAllDesktops && w.desktopId !== s.desktopId) {
+            continue;
+        }
+        count++;
+    }
+    if (count === 0 && snappedWindow) {
+        count = 1;
+    }
+    if (count <= 1) {
+        return s.finderOnAlone === false ? "none" : "finder";
+    }
+    if (s.snapAssist === false) {
+        return "none";
+    }
+    if (!emptyZones || emptyZones.length === 0) {
+        return "none";
+    }
+    return "gaps";
+}
+
+// --------------------------------------------------------------------------
+// Snap planning (R4, R8, R15)
+// --------------------------------------------------------------------------
+//
+// An assignment is a plain record:
+//   { window, slot, rect, resized, screenName, desktopId, area, restoreRect,
+//     originLayout, originZone, reservedMinimized, suspended, lastSlot }
+// `window` is an opaque value (the real KWin window in the UI, a plain tag
+// in the tests).
+
+function normalizeSlot(slot) {
+    if (!slot) {
+        return null;
+    }
+    if (typeof slot === "string") {
+        var parts = slot.split(",");
+        if (parts.length !== 4) {
+            return null;
+        }
+        return slotAt(Number(parts[0]), Number(parts[1]), Number(parts[2]), Number(parts[3]));
+    }
+    return slotAt(slot.gx, slot.gy, slot.gw, slot.gh);
+}
+
+function assignmentOf(assignments, window) {
+    var list = assignments || [];
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].window === window) {
+            return list[i];
+        }
+    }
+    return null;
+}
+
+// Minimum frame for `window` in `slot`: accepts {width, height}, a function
+// (window, slot) -> {width, height}, or null when no limit is known.
+function minFrameOf(minFrame, window, slot) {
+    if (!minFrame) {
+        return null;
+    }
+    if (typeof minFrame === "function") {
+        return minFrame(window, slot) || null;
+    }
+    return minFrame;
+}
+
+function fitsSlot(window, slot, minFrame, area, gap) {
+    if (!area) {
+        return true;
+    }
+    var r = slotRect(slot, area, gap);
+    var mf = minFrameOf(minFrame, window, slot);
+    if (!r || !mf) {
+        return true;
+    }
+    return r.width >= mf.width && r.height >= mf.height;
+}
+
+// Does assignment `a` occupy (overlap) `target`? Resized assignments use
+// their effective rect; canonical ones use their slot twelfths.
+function assignmentOverlaps(a, target, area, gap) {
+    if (!a || !a.slot) {
+        return false;
+    }
+    if (a.resized && a.rect && area) {
+        return overlapArea(a.rect, slotRect(target, area, gap)) > 0;
+    }
+    return slotsOverlap(a.slot, target);
+}
+
+// Relative projection of `inner` from slot `from` onto slot `to`, accepted
+// only when the result is one of the 20 canonical slots (block swap).
+function mapSlotInto(inner, from, to) {
+    if (!inner || !from || !to) {
+        return null;
+    }
+    var gx = to.gx + ((inner.gx - from.gx) / from.gw) * to.gw;
+    var gy = to.gy + ((inner.gy - from.gy) / from.gh) * to.gh;
+    var gw = (inner.gw / from.gw) * to.gw;
+    var gh = (inner.gh / from.gh) * to.gh;
+    var vals = [gx, gy, gw, gh];
+    for (var i = 0; i < vals.length; i++) {
+        if (Math.abs(vals[i] - Math.round(vals[i])) > 1e-9) {
+            return null;
+        }
+    }
+    return slotAt(Math.round(gx), Math.round(gy), Math.round(gw), Math.round(gh));
+}
+
+// 1-to-N block swap (section 6.4): the focused window takes the target slot
+// and each visible occupant gets its relative position mapped into the
+// focused window's previous canonical slot. Returns a plan or null when any
+// condition fails (caller falls back to R4).
+function planGroupSwap(assignments, focusedWindow, targetSlot, minFrame, area, gap) {
+    var target = normalizeSlot(targetSlot);
+    var mine = assignmentOf(assignments, focusedWindow);
+    if (!target || !mine || mine.resized || mine.reservedMinimized || mine.suspended) {
+        return null;
+    }
+    var list = assignments || [];
+    var occupants = [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (!a || a.window === focusedWindow || a.reservedMinimized || a.suspended) {
+            continue;
+        }
+        if (slotsOverlap(a.slot, target)) {
+            occupants.push(a);
+        }
+    }
+    if (occupants.length < 2) {
+        return null;
+    }
+    var areaSum = 0;
+    for (i = 0; i < occupants.length; i++) {
+        var o = occupants[i];
+        if (o.resized || !slotContains(target, o.slot)) {
+            return null;
+        }
+        for (var j = i + 1; j < occupants.length; j++) {
+            if (slotsOverlap(o.slot, occupants[j].slot)) {
+                return null;
+            }
+        }
+        areaSum += slotArea(o.slot);
+    }
+    if (areaSum !== slotArea(target)) {
+        return null;
+    }
+    if (!fitsSlot(focusedWindow, target, minFrame, area, gap)) {
+        return null;
+    }
+    var moves = [{ window: focusedWindow, slot: target }];
+    var seen = {};
+    for (i = 0; i < occupants.length; i++) {
+        var mapped = mapSlotInto(occupants[i].slot, target, mine.slot);
+        if (!mapped || seen[slotKey(mapped)]) {
+            return null;
+        }
+        if (!fitsSlot(occupants[i].window, mapped, minFrame, area, gap)) {
+            return null;
+        }
+        seen[slotKey(mapped)] = true;
+        moves.push({ window: occupants[i].window, slot: mapped });
+    }
+    return {
+        type: "blockSwap",
+        moves: moves,
+        previousSlot: mine.slot,
+        targetSlot: target
+    };
+}
+
+// Resolve snapping `window` to `targetSlot` (R4): returns one of
+//   { type: "reject", reason: "slot" | "minFrame" }
+//   { type: "noop", assignment }
+//   { type: "assign", moves: [{window, slot}], previous }
+//   { type: "swap", moves: [{window, slot, rect?}], previous }
+//   { type: "blockSwap", moves: [...], targetSlot }
+//   { type: "evict", moves: [{window, slot}], evicted: [{window, assignment}], previous }
+// Every result also carries `displacedReservations`: minimized assignments
+// overlapping the target, removed without touching their windows (R8).
+// `minFrame` accepts {width, height} or a function (window, slot). `area`
+// and `gap` enable the minimum-size checks and the resized-rect handling;
+// when omitted only the slot grid is used.
+function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
+    var target = normalizeSlot(targetSlot);
+    if (!target) {
+        return { type: "reject", reason: "slot" };
+    }
+    var list = assignments || [];
+    var mine = null;
+    var occupants = [];
+    var reservations = [];
+    for (var i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (!a) {
+            continue;
+        }
+        if (a.window === window) {
+            mine = a;
+            continue;
+        }
+        if (!a.slot || a.suspended) {
+            continue;
+        }
+        if (a.reservedMinimized) {
+            if (assignmentOverlaps(a, target, area, gap)) {
+                reservations.push(a);
+            }
+            continue;
+        }
+        if (assignmentOverlaps(a, target, area, gap)) {
+            occupants.push(a);
+        }
+    }
+    if (!fitsSlot(window, target, minFrame, area, gap)) {
+        return { type: "reject", reason: "minFrame" };
+    }
+    if (mine && !mine.suspended && !mine.reservedMinimized && sameSlot(mine.slot, target)) {
+        return { type: "noop", assignment: mine };
+    }
+    if (occupants.length === 0) {
+        return {
+            type: "assign",
+            moves: [{ window: window, slot: target }],
+            previous: mine,
+            displacedReservations: reservations
+        };
+    }
+    if (occupants.length === 1 && mine && !mine.reservedMinimized && !mine.suspended
+            && fitsSlot(occupants[0].window, mine.slot, minFrame, area, gap)) {
+        var x = occupants[0];
+        var moveW = { window: window, slot: target };
+        var moveX = { window: x.window, slot: mine.slot };
+        if (mine.resized && mine.rect) {
+            moveX.rect = mine.rect;
+        }
+        if (x.resized && x.rect) {
+            moveW.rect = x.rect;
+        }
+        return {
+            type: "swap",
+            moves: [moveW, moveX],
+            previous: mine,
+            displacedReservations: reservations
+        };
+    }
+    var block = planGroupSwap(assignments, window, target, minFrame, area, gap);
+    if (block) {
+        block.displacedReservations = reservations;
+        return block;
+    }
+    return {
+        type: "evict",
+        moves: [{ window: window, slot: target }],
+        evicted: occupants,
+        previous: mine,
+        displacedReservations: reservations
+    };
 }
 
 // --------------------------------------------------------------------------

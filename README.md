@@ -7,10 +7,13 @@ diseños, arrastre a la parte superior de la pantalla y un asistente que te
 ayuda a completar los huecos libres. Si conoces los *Snap Layouts* de
 Windows 11, la idea es la misma, adaptada a Plasma.
 
-> **Estado actual:** proyecto en desarrollo. La lógica de zonas ya funciona y
-> está cubierta por pruebas, pero la interfaz de KWin y el instalador aún no
-> están terminados, así que **todavía no se puede instalar**. Este documento
-> describe cómo funcionará la aplicación cuando esté disponible.
+> **Estado actual:** primera versión funcional. La interfaz de KWin incluye el
+> selector de diseños, la apertura por hover y por arrastre a la banda
+> superior, el acoplamiento con `planSnap`, Snap Assist/menú de huecos, la
+> apertura de KRunner al acoplar una ventana única, la pantalla de
+> configuración y el instalador. Quedan diferidos a otra iteración los atajos
+> `Super` + flechas de transición/intercambio, el redimensionado con
+> `Super+Shift` + flechas o `Super` + arrastrar y el aviso visual de límite.
 
 ## Qué podrás hacer
 
@@ -53,8 +56,11 @@ atenuadas y no se pueden elegir.
 
 ## Uso y atajos
 
-> Los atajos corresponden al comportamiento diseñado; pueden ajustarse en la
-> configuración de KWin cuando la interfaz esté disponible.
+> Los atajos de apertura, selección y Snap Assist están disponibles. Los
+> atajos de mover, intercambiar y redimensionar describen el diseño previsto
+> para la siguiente iteración; todavía no están implementados. Todos pueden
+> ajustarse en la configuración de KWin (por ejemplo, para resolver conflictos
+> de teclas).
 
 ### Abrir el selector de zonas
 
@@ -75,7 +81,7 @@ Dentro del selector:
 | `Enter` / `Espacio` | Aplicar la zona seleccionada |
 | `Esc` | Cerrar sin cambios |
 
-### Mover e intercambiar ventanas
+### Mover e intercambiar ventanas (pendiente de implementar)
 
 Con una ventana acoplada enfocada, usa **`Super` + flecha**:
 
@@ -91,7 +97,7 @@ Con una ventana acoplada enfocada, usa **`Super` + flecha**:
   política de desalojo: la ventana enfocada ocupa el destino y las ventanas que
   lo solapaban vuelven a su tamaño flotante anterior.
 
-### Redimensionar ventanas acopladas
+### Redimensionar ventanas acopladas (pendiente de implementar)
 
 - **`Super+Shift` + flecha**: la flecha indica hacia dónde crece la ventana
   enfocada. Las ventanas vecinas que tocan ese borde se ajustan para dejarle
@@ -130,31 +136,50 @@ paneles, ventanas internas y ventanas no redimensionables quedan fuera.
 
 ## Personalización
 
-La configuración se guardará en `kwinrc` (la pantalla de ajustes está
-pendiente de implementar). Valores previstos:
+La configuración se guarda en `kwinrc` y puede editarse desde la pantalla de
+ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 
-| Opción | Valor por defecto | Qué hace |
-|---|---|---|
-| `snapGap` | `0` | Hueco en píxeles entre la ventana y el borde de su zona |
-| `hoverEnabled` | `true` | Abrir el selector al pasar el cursor sobre maximizar |
-| `hoverDelay` | — | Pausa necesaria antes de abrir por hover |
-| `dragTopEnabled` | `true` | Activar el selector al arrastrar a la banda superior |
-| `activationDistance` | — | Distancia a la que se despliega la barra completa |
-| `snapAssist` | `true` | Mostrar el menú de huecos tras acoplar |
-| `finderOnAlone` | `true` | Abrir KRunner al acoplar si es la única ventana abierta |
-| `pickerColumns` | — | Número de columnas del selector |
-| `resizeStep` | `5` | Paso de redimensionado con teclado, en % del área útil |
-| `mouseResizeEnabled` | `true` | Permitir redimensionar ventanas acopladas con `Super` + arrastrar |
-| `debugLog` | `false` | Escribir registros de depuración |
+| Opción | Por defecto | Rango | Qué hace |
+|---|---|---|---|
+| `snapGap` | `0` | 0–32 px | Hueco entre la ventana y el borde de su zona |
+| `hoverEnabled` | `true` | booleano | Abrir el selector al pasar el cursor sobre maximizar |
+| `hoverDelay` | `600` | 200–2000 ms | Pausa necesaria antes de abrir por hover |
+| `dragTopEnabled` | `true` | booleano | Activar el selector al arrastrar a la banda superior |
+| `activationDistance` | `150` | 80–400 px | Altura de la banda superior que activa el despliegue |
+| `snapAssist` | `true` | booleano | Mostrar el menú de huecos tras acoplar |
+| `finderOnAlone` | `true` | booleano | Abrir KRunner al acoplar si es la única ventana abierta |
+| `pickerColumns` | `4` | 1–7 | Número de columnas del selector |
+| `resizeStep` | `5` | 1–50 % | Paso de redimensionado con teclado (pendiente) |
+| `mouseResizeEnabled` | `true` | booleano | Integrar `Super` + arrastrar en el tiling (pendiente) |
+| `debugLog` | `false` | booleano | Escribir registros `[dinamic-win11-tiling]` en el diario de KWin |
+
+## Instalación
+
+Desde la raíz del repositorio, con [mise](https://mise.jdx.dev/):
+
+```bash
+mise run install          # instala y habilita el script
+mise run install-replace  # además deshabilita win11-snap-overlay sin borrar sus archivos
+mise run uninstall        # deshabilita y elimina los archivos instalados
+```
+
+Los scripts copian el script en
+`${XDG_DATA_HOME:-$HOME/.local/share}/kwin/scripts/dinamic-win11-tiling`,
+habilitan la clave `Plugins/dinamic-win11-tilingEnabled` en
+`${XDG_CONFIG_HOME:-$HOME/.config}/kwinrc` y piden a KWin que recargue la
+configuración. Si KWin no carga el script en caliente, reinicia la sesión o
+ejecuta `systemctl --user restart plasma-kwin_wayland.service`.
 
 ## Limitaciones conocidas
 
 - No imita la agrupación visual de la barra de tareas de Windows 11.
 - Las asignaciones de zonas no se conservan si se recarga el script: las
   ventanas se quedan donde están, pero dejan de estar registradas.
-- Todavía no hay instalador ni paquete descargable.
+- Los atajos `Super` + flechas, el redimensionado y el aviso visual de límite
+  quedan para una iteración posterior.
 - Si tienes instalado el script antiguo `win11-snap-overlay`, ambos usan
-  `Meta+Z` y el atajo entrará en conflicto mientras los dos estén activos.
+  `Meta+Z` y el atajo entrará en conflicto mientras los dos estén activos;
+  usa `mise run install-replace` o deshabilita el antiguo.
 
 ## Para desarrolladores y colaboradores
 

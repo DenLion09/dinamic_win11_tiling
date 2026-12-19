@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+    <group name="">
+        <entry name="snapGap" type="Int">
+            <label>Hueco en píxeles entre las ventanas acopladas y el borde de su zona</label>
+            <default>0</default>
+            <min>0</min>
+            <max>32</max>
+        </entry>
+        <entry name="hoverEnabled" type="Bool">
+            <label>Abrir el selector al pasar el cursor sobre el botón de maximizar</label>
+            <default>true</default>
+        </entry>
+        <entry name="hoverDelay" type="Int">
+            <label>Pausa antes de abrir el selector por hover (ms)</label>
+            <default>600</default>
+            <min>200</min>
+            <max>2000</max>
+        </entry>
+        <entry name="dragTopEnabled" type="Bool">
+            <label>Mostrar el selector al arrastrar una ventana a la banda superior</label>
+            <default>true</default>
+        </entry>
+        <entry name="activationDistance" type="Int">
+            <label>Altura de la banda superior que muestra el asomo del selector (px)</label>
+            <default>150</default>
+            <min>80</min>
+            <max>400</max>
+        </entry>
+        <entry name="snapAssist" type="Bool">
+            <label>Mostrar el menú de huecos (Snap Assist) tras acoplar</label>
+            <default>true</default>
+        </entry>
+        <entry name="finderOnAlone" type="Bool">
+            <label>Abrir KRunner al acoplar si es la única ventana abierta</label>
+            <default>true</default>
+        </entry>
+        <entry name="pickerColumns" type="Int">
+            <label>Columnas del selector de diseños</label>
+            <default>4</default>
+            <min>1</min>
+            <max>7</max>
+        </entry>
+        <entry name="resizeStep" type="Int">
+            <label>Paso de redimensionado con teclado (% del área útil)</label>
+            <default>5</default>
+            <min>1</min>
+            <max>50</max>
+        </entry>
+        <entry name="mouseResizeEnabled" type="Bool">
+            <label>Integrar Super + clic y arrastrar en el tiling</label>
+            <default>true</default>
+        </entry>
+        <entry name="debugLog" type="Bool">
+            <label>Escribir registros de depuración en el diario</label>
+            <default>false</default>
+        </entry>
+    </group>
+</kcfg>

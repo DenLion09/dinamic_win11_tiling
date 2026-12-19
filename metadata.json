@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Id": "dinamic-win11-tiling",
+        "Name": "Dinamic Win11 Tiling",
+        "Description": "Acoplamiento por zonas tipo Windows 11: selector de diseños, Snap Assist y huecos configurables",
+        "Icon": "preferences-system-windows",
+        "License": "GPL-2.0-or-later",
+        "Authors": [
+            {
+                "Name": "Diorges Daniel González Castro"
+            }
+        ],
+        "Version": "0.1.0"
+    },
+    "X-KDE-ConfigModule": "kwin/effects/configs/kcm_kwin4_genericscripted",
+    "X-Plasma-API": "declarativescript",
+    "X-Plasma-MainScript": "ui/main.qml"
+}

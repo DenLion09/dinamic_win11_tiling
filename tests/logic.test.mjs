@@ -11,8 +11,13 @@ const source = fs
 const exported = [
     "LAYOUTS", "layoutAt", "layoutIndexOf", "zoneOf", "zoneIndexOf",
     "zoneRect", "zoneRectIn", "overlapArea", "pointInRect", "rectsNearlyEqual",
+    "SLOTS", "slotKey", "sameSlot", "slotAt", "slotOf", "slotRect",
+    "slotsOverlap", "slotContains", "slotArea",
     "cardGrid", "cardOrigin", "bandSpan", "unfitZones", "cycleZone",
-    "zoneOccupied", "emptyZones", "occupiesAnyZone", "clampNumber", "boolValue"
+    "zoneOccupied", "emptyZones", "occupiesAnyZone", "isReservedMinimized",
+    "postSnapDecision", "normalizeSlot", "assignmentOf", "minFrameOf",
+    "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
+    "clampNumber", "boolValue"
 ];
 
 // Run in this realm (not a separate vm context) so objects/arrays returned
@@ -210,6 +215,250 @@ test("emptyZones uses the gap-inset zone rects", () => {
     assert.deepEqual(Logic.emptyZones(halves, a, 8, [{ x: 0, y: 0, width: 960, height: 1080 }]).map((z) => z.id),
         ["right"]);
     assert.deepEqual(Logic.emptyZones(halves, a, 8, [leftGap]).map((z) => z.id), ["right"]);
+});
+
+const slotIds = {
+    "halves/left": "Lhalf", "halves/right": "Rhalf",
+    "thirds/left": "Lthird", "thirds/center": "Cthird", "thirds/right": "Rthird",
+    "leftWide/left": "Lwide", "leftWide/topRight": "RtopThird",
+    "leftWide/bottomRight": "RbottomThird",
+    "rightWide/right": "Rwide", "rightWide/topLeft": "LtopThird",
+    "rightWide/bottomLeft": "LbottomThird",
+    "quarters/topLeft": "TL", "quarters/topRight": "TR",
+    "quarters/bottomLeft": "BL", "quarters/bottomRight": "BR",
+    "rows/top": "Top", "rows/bottom": "Bottom",
+    "focus/left": "Lquarter", "focus/center": "Cwide", "focus/right": "Rquarter"
+};
+
+test("the 20 canonical slots normalise every layout zone exactly once", () => {
+    assert.equal(Logic.SLOTS.length, 20);
+    const keys = new Set(Logic.SLOTS.map(Logic.slotKey));
+    assert.equal(keys.size, 20);
+    for (const layout of Logic.LAYOUTS) {
+        for (const zone of layout.zones) {
+            const slot = Logic.slotOf(Logic.layoutIndexOf(layout.id), zone.id);
+            assert.equal(slot && slot.id, slotIds[`${layout.id}/${zone.id}`],
+                `${layout.id}/${zone.id}`);
+        }
+    }
+    assert.equal(Logic.slotOf(Logic.layoutIndexOf("halves"), "nope"), null);
+    assert.equal(Logic.slotAt(0, 0, 5, 12), null);
+    assert.equal(Logic.slotAt(0, 0, 6, 12).id, "Lhalf");
+    assert.equal(Logic.slotKey(Logic.normalizeSlot("0,0,6,12")), "0,0,6,12");
+    assert.equal(Logic.normalizeSlot("bad"), null);
+});
+
+test("slotRect matches zoneRect and slot overlap/containment are exact", () => {
+    const a = area(0, 0, 1920, 1033);
+    const left = Logic.slotOf(0, "left");
+    const zone = Logic.zoneOf(0, "left");
+    assert.deepEqual(Logic.slotRect(left, a, 8), Logic.zoneRect(a, zone, 8));
+    assert.equal(Logic.slotRect(null, a, 0), null);
+
+    assert.ok(Logic.sameSlot(left, Logic.slotOf(0, "left")));
+    assert.ok(!Logic.sameSlot(left, null));
+    assert.ok(Logic.slotsOverlap(Logic.slotAt(0, 0, 6, 12), Logic.slotAt(4, 0, 4, 12)));
+    assert.ok(!Logic.slotsOverlap(Logic.slotAt(0, 0, 6, 12), Logic.slotAt(6, 0, 6, 12)));
+    assert.ok(Logic.slotContains(Logic.slotAt(0, 0, 12, 6), Logic.slotAt(0, 0, 6, 6)));
+    assert.ok(!Logic.slotContains(Logic.slotAt(0, 0, 6, 6), Logic.slotAt(0, 0, 12, 6)));
+    assert.equal(Logic.slotArea(Logic.slotAt(0, 0, 6, 6)), 36);
+});
+
+function assignment(window, slotId, extra = {}) {
+    const slot = Logic.SLOTS.find((s) => s.id === slotId);
+    return { window, slot, rect: null, resized: false, restoreRect: null, ...extra };
+}
+
+test("planSnap assigns free slots, no-ops on the same slot and rejects unfit targets", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" };
+    const plan = Logic.planSnap([], W, Logic.slotAt(0, 0, 6, 12), null, a, 0);
+    assert.equal(plan.type, "assign");
+    assert.deepEqual(plan.moves.map((m) => m.slot.id), ["Lhalf"]);
+    assert.equal(plan.moves[0].window, W);
+
+    const mine = assignment(W, "Lhalf");
+    assert.equal(Logic.planSnap([mine], W, mine.slot, null, a, 0).type, "noop");
+
+    // A suspended assignment (maximized/fullscreen) is not zoned: snapping
+    // it back to the remembered slot is a first snap, not a no-op.
+    const suspended = assignment(W, "Lhalf", { suspended: true, lastSlot: mine.slot });
+    const reattach = Logic.planSnap([suspended], W, mine.slot, null, a, 0);
+    assert.equal(reattach.type, "assign");
+    assert.equal(reattach.previous, suspended);
+    assert.equal(reattach.displacedReservations.length, 0);
+
+    const tiny = { width: 1200, height: 500 };
+    const rejected = Logic.planSnap([], W, Logic.slotAt(0, 0, 6, 12), tiny, a, 0);
+    assert.deepEqual(rejected, { type: "reject", reason: "minFrame" });
+    assert.deepEqual(Logic.planSnap([], W, null, null, a, 0), { type: "reject", reason: "slot" });
+
+    // Moving a zoned window to a free slot releases its previous one.
+    const moved = Logic.planSnap([mine], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(moved.type, "assign");
+    assert.equal(moved.previous, mine);
+});
+
+test("planSnap swaps 1-to-1 when the occupant fits the vacated slot", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const w = assignment(W, "Lhalf", { restoreRect: { x: 1, y: 2, width: 3, height: 4 } });
+    const x = assignment(X, "Rhalf");
+    const plan = Logic.planSnap([w, x], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(plan.type, "swap");
+    assert.equal(plan.moves.length, 2);
+    assert.deepEqual(plan.moves.map((m) => [m.window.name, m.slot.id]), [["W", "Rhalf"], ["X", "Lhalf"]]);
+    assert.equal(plan.moves[0].rect, undefined);
+    // Pure: source assignments are untouched, restoreRect is not overwritten.
+    assert.equal(w.slot.id, "Lhalf");
+    assert.deepEqual(w.restoreRect, { x: 1, y: 2, width: 3, height: 4 });
+
+    // If X does not fit the vacated slot, R4 falls back to evict.
+    const bigX = (win) => (win === X ? { width: 1200, height: 1300 } : { width: 100, height: 100 });
+    const ev = Logic.planSnap([w, x], W, Logic.slotAt(6, 0, 6, 12), bigX, a, 0);
+    assert.equal(ev.type, "evict");
+    assert.deepEqual(ev.evicted, [x]);
+
+    // W must fit the target too: reject, nothing changes.
+    const bigW = { width: 1200, height: 1300 };
+    assert.equal(Logic.planSnap([w, x], W, Logic.slotAt(6, 0, 6, 12), bigW, a, 0).type, "reject");
+});
+
+test("planSnap evicts floating windows and conflicting occupants", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    // Floating W (no assignment, no S0) snapping onto an occupied slot: evict.
+    const x = assignment(X, "Rhalf", { restoreRect: { x: 10, y: 10, width: 700, height: 500 } });
+    const ev = Logic.planSnap([x], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(ev.type, "evict");
+    assert.deepEqual(ev.evicted, [x]);
+    assert.equal(ev.previous, null);
+
+    // Several occupants that do not form a clean partition of the target:
+    // Lwide is overlapped by Lthird + Cwide (sum exceeds the target).
+    const w = assignment(W, "Rhalf");
+    const lthird = assignment(X, "Lthird");
+    const cwide = assignment(Y, "Cwide");
+    const partial = Logic.planSnap([w, lthird, cwide], W, Logic.slotAt(0, 0, 8, 12), null, a, 0);
+    assert.equal(partial.type, "evict");
+    assert.equal(partial.evicted.length, 2);
+    // Several occupants where one extends outside the target are never a
+    // clean partition and cannot 1-to-1 swap.
+    const w2 = assignment(W, "Rhalf");
+    const wide = assignment(X, "Lwide");
+    const topThird = assignment(Y, "LtopThird");
+    const ev2 = Logic.planSnap([w2, wide, topThird], W, Logic.slotAt(0, 0, 6, 12), null, a, 0);
+    assert.equal(ev2.type, "evict");
+    assert.deepEqual(ev2.evicted, [wide, topThird]);
+});
+
+test("planSnap ignores and displaces minimized reservations", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const reserved = assignment(X, "Rhalf", { reservedMinimized: true });
+    const plan = Logic.planSnap([reserved], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(plan.type, "assign");
+    assert.deepEqual(plan.displacedReservations, [reserved]);
+    assert.ok(Logic.isReservedMinimized(reserved));
+    assert.ok(!Logic.isReservedMinimized(assignment(X, "Rhalf")));
+
+    // A minimized reservation that does not overlap the target survives.
+    const far = assignment(X, "Lhalf", { reservedMinimized: true });
+    const p2 = Logic.planSnap([far], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(p2.type, "assign");
+    assert.deepEqual(p2.displacedReservations, []);
+});
+
+test("block swap 1-to-N maps the subdivided target into the vacated slot and is reversible", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    // W in LEFT, RIGHT split into TR + BR -> W to RIGHT, TR->TL, BR->BL.
+    const w = assignment(W, "Lhalf");
+    const tr = assignment(X, "TR");
+    const br = assignment(Y, "BR");
+    const plan = Logic.planSnap([w, tr, br], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(plan.type, "blockSwap");
+    assert.deepEqual(plan.moves.map((m) => [m.window.name, m.slot.id]),
+        [["W", "Rhalf"], ["X", "TL"], ["Y", "BL"]]);
+
+    // Reverse: W (now in RIGHT) swaps back with TL+BL in LEFT.
+    const w2 = assignment(W, "Rhalf");
+    const tl = assignment(X, "TL");
+    const bl = assignment(Y, "BL");
+    const back = Logic.planSnap([w2, tl, bl], W, Logic.slotAt(0, 0, 6, 12), null, a, 0);
+    assert.equal(back.type, "blockSwap");
+    assert.deepEqual(back.moves.map((m) => [m.window.name, m.slot.id]),
+        [["W", "Lhalf"], ["X", "TR"], ["Y", "BR"]]);
+});
+
+test("block swap falls back to evict when the partition, mapping or fit fails", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+
+    // Not a clean partition: only one quadrant of RIGHT (single occupant
+    // with a canonical vacated slot would be a 1-to-1 swap, so W has none).
+    const floating = { name: "F" };
+    const tr = assignment(X, "TR");
+    const ev1 = Logic.planSnap([tr], floating, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(ev1.type, "evict");
+
+    // Resized occupant disqualifies the block swap (W in LEFT, target RIGHT
+    // split into TR + BR, but BR is resized).
+    const w = assignment(W, "Lhalf");
+    const brResized = assignment(Y, "BR", { resized: true, rect: { x: 970, y: 540, width: 900, height: 500 } });
+    const evResized = Logic.planSnap([w, tr, brResized], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(evResized.type, "evict");
+    assert.equal(evResized.evicted.length, 2);
+
+    // Clean partition whose relative projection does not land on canonical
+    // slots: target Lwide split into LtopThird + LbottomThird + Cthird maps
+    // onto S0=Top as 6x3 / 6x3 / 3x12 (none canonical).
+    const wTop = assignment(W, "Top");
+    const tl3 = assignment(X, "LtopThird");
+    const bl3 = assignment(Y, "LbottomThird");
+    const c3 = assignment({ name: "Z" }, "Cthird");
+    const evMap = Logic.planSnap([wTop, tl3, bl3, c3], W, Logic.slotAt(0, 0, 8, 12), null, a, 0);
+    assert.equal(evMap.type, "evict");
+    assert.equal(evMap.evicted.length, 3);
+
+    // Mapped sub-slot violates the occupant's minFrame.
+    const mf = (win) => (win === Y ? { width: 1000, height: 700 } : { width: 100, height: 100 });
+    const w2 = assignment(W, "Lhalf");
+    const tr2 = assignment(X, "TR");
+    const br2 = assignment(Y, "BR");
+    assert.equal(Logic.planSnap([w2, tr2, br2], W, Logic.slotAt(6, 0, 6, 12), mf, a, 0).type, "evict");
+
+    // Resized source window falls back to R4 too.
+    const wResized = assignment(W, "Lhalf", { resized: true, rect: { x: 8, y: 8, width: 900, height: 1000 } });
+    assert.equal(Logic.planSnap([wResized, tr2, br2], W, Logic.slotAt(6, 0, 6, 12), null, a, 0).type, "evict");
+
+    // Directed helper returns null when the conditions do not hold.
+    assert.equal(Logic.planGroupSwap([w2, tr2], W, Logic.slotAt(6, 0, 6, 12), null, a, 0), null);
+    assert.equal(Logic.mapSlotInto(Logic.slotAt(0, 0, 4, 6), Logic.slotAt(0, 0, 8, 12), Logic.slotAt(0, 0, 12, 6)), null);
+});
+
+test("postSnapDecision picks KRunner alone, gaps menu with more windows, never without a first snap", () => {
+    const W = { name: "W" }, X = { name: "X" };
+    const e = { screenName: "eDP-1", desktopId: "d1", desktop: 0 };
+    const win = (w, extra = {}) => ({ window: w, screenName: "eDP-1", desktopId: "d1", ...extra });
+    const empty = [{ id: "right" }];
+    const base = { snapAssist: true, finderOnAlone: true, screenName: "eDP-1", desktopId: "d1" };
+
+    assert.equal(Logic.postSnapDecision(W, [win(W)], empty, base, false), "none");
+    assert.equal(Logic.postSnapDecision(W, [win(W)], empty, base, true), "finder");
+    assert.equal(Logic.postSnapDecision(W, [win(W)], empty, { ...base, finderOnAlone: false }, true), "none");
+    // Minimized windows still count as open windows.
+    assert.equal(Logic.postSnapDecision(W, [win(W), win(X, { minimized: true })], empty, base, true), "gaps");
+    assert.equal(Logic.postSnapDecision(W, [win(W), win(X)], empty, { ...base, snapAssist: false }, true), "none");
+    assert.equal(Logic.postSnapDecision(W, [win(W), win(X)], [], base, true), "none");
+    // Other monitor/desktop windows do not count; overlays/panels do not count.
+    assert.equal(Logic.postSnapDecision(W, [win(W), win(X, { screenName: "HDMI-1" })], empty, base, true), "finder");
+    assert.equal(Logic.postSnapDecision(W, [win(W), win(X, { desktopId: "d2" })], empty, base, true), "finder");
+    assert.equal(Logic.postSnapDecision(W, [win(W), win(X, { onAllDesktops: true })], empty, base, true), "gaps");
+    assert.equal(Logic.postSnapDecision(W, [win(W), win(X, { isUserWindow: false })], empty, base, true), "finder");
+    // The snapped window is counted even if the caller omits it from the list.
+    assert.equal(Logic.postSnapDecision(W, [win(X, { desktopId: "d2" })], empty, base, true), "finder");
+    assert.equal(Logic.postSnapDecision(W, [], empty, base, true), "finder");
 });
 
 test("clampNumber and boolValue coerce config values safely", () => {

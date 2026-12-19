@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>KWin::DinamicWin11TilingConfigForm</class>
+ <widget class="QWidget" name="KWin::DinamicWin11TilingConfigForm">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>560</width>
+    <height>440</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Dinamic Win11 Tiling</string>
+  </property>
+  <layout class="QFormLayout" name="formLayout">
+   <item row="0" column="0" colspan="2">
+    <widget class="QCheckBox" name="kcfg_hoverEnabled">
+     <property name="text">
+      <string>Abrir el selector al pasar el cursor sobre el botón de maximizar</string>
+     </property>
+     <property name="checked">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item row="1" column="0">
+    <widget class="QLabel" name="hoverDelayLabel">
+     <property name="text">
+      <string>Pausa antes de abrir por hover (ms)</string>
+     </property>
+    </widget>
+   </item>
+   <item row="1" column="1">
+    <widget class="QSpinBox" name="kcfg_hoverDelay">
+     <property name="minimum"><number>200</number></property>
+     <property name="maximum"><number>2000</number></property>
+     <property name="value"><number>600</number></property>
+    </widget>
+   </item>
+   <item row="2" column="0" colspan="2">
+    <widget class="QCheckBox" name="kcfg_dragTopEnabled">
+     <property name="text">
+      <string>Mostrar el selector al arrastrar una ventana a la banda superior</string>
+     </property>
+     <property name="checked">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item row="3" column="0">
+    <widget class="QLabel" name="activationDistanceLabel">
+     <property name="text">
+      <string>Altura de la banda superior (px)</string>
+     </property>
+    </widget>
+   </item>
+   <item row="3" column="1">
+    <widget class="QSpinBox" name="kcfg_activationDistance">
+     <property name="minimum"><number>80</number></property>
+     <property name="maximum"><number>400</number></property>
+     <property name="value"><number>150</number></property>
+    </widget>
+   </item>
+   <item row="4" column="0" colspan="2">
+    <widget class="QCheckBox" name="kcfg_snapAssist">
+     <property name="text">
+      <string>Mostrar el menú de huecos (Snap Assist) tras acoplar</string>
+     </property>
+     <property name="checked">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item row="5" column="0" colspan="2">
+    <widget class="QCheckBox" name="kcfg_finderOnAlone">
+     <property name="text">
+      <string>Abrir KRunner al acoplar si es la única ventana abierta</string>
+     </property>
+     <property name="checked">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item row="6" column="0">
+    <widget class="QLabel" name="snapGapLabel">
+     <property name="text">
+      <string>Hueco alrededor de las ventanas acopladas (px)</string>
+     </property>
+    </widget>
+   </item>
+   <item row="6" column="1">
+    <widget class="QSpinBox" name="kcfg_snapGap">
+     <property name="minimum"><number>0</number></property>
+     <property name="maximum"><number>32</number></property>
+     <property name="value"><number>0</number></property>
+    </widget>
+   </item>
+   <item row="7" column="0">
+    <widget class="QLabel" name="pickerColumnsLabel">
+     <property name="text">
+      <string>Columnas del selector de diseños</string>
+     </property>
+    </widget>
+   </item>
+   <item row="7" column="1">
+    <widget class="QSpinBox" name="kcfg_pickerColumns">
+     <property name="minimum"><number>1</number></property>
+     <property name="maximum"><number>7</number></property>
+     <property name="value"><number>4</number></property>
+    </widget>
+   </item>
+   <item row="8" column="0">
+    <widget class="QLabel" name="resizeStepLabel">
+     <property name="text">
+      <string>Paso de redimensionado con teclado (% del área útil)</string>
+     </property>
+    </widget>
+   </item>
+   <item row="8" column="1">
+    <widget class="QSpinBox" name="kcfg_resizeStep">
+     <property name="minimum"><number>1</number></property>
+     <property name="maximum"><number>50</number></property>
+     <property name="value"><number>5</number></property>
+    </widget>
+   </item>
+   <item row="9" column="0" colspan="2">
+    <widget class="QCheckBox" name="kcfg_mouseResizeEnabled">
+     <property name="text">
+      <string>Integrar Super + clic y arrastrar en el tiling</string>
+     </property>
+     <property name="checked">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item row="10" column="0" colspan="2">
+    <widget class="QCheckBox" name="kcfg_debugLog">
+     <property name="text">
+      <string>Escribir registros de depuración en el diario</string>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

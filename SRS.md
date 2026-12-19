@@ -335,7 +335,7 @@ stateDiagram-v2
     MAXIMIZED --> TOP
     MAXIMIZED --> LEFT
     MAXIMIZED --> RIGHT
-    MAXIMIZED --> FLOATING: restaurar
+    MAXIMIZED --> FLOATING: restaurar por Super+↓ o método nativo
 
     TOP --> TL
     TOP --> TR
@@ -375,9 +375,9 @@ stateDiagram-v2
     TR --> FULLSCREEN
     BL --> FULLSCREEN
     BR --> FULLSCREEN
-    FULLSCREEN --> FLOATING: salir [estado previo o FLOATING]
+    FULLSCREEN --> FLOATING: salir por método nativo [estado previo o FLOATING]
 
-    MINIMIZED --> FLOATING: restaurar
+    MINIMIZED --> FLOATING: restaurar por método nativo
 ```
 
 ### 6.1 Transiciones directas
@@ -394,6 +394,15 @@ stateDiagram-v2
 | `TR` | `TOP`, `RIGHT` |
 | `RIGHT` | `TR`, `BR`, `LEFT` |
 | `BR` | `BOTTOM`, `RIGHT` |
+
+**Disparadores de retorno a `FLOATING` (confirmado):**
+
+- `MAXIMIZED → FLOATING`: `Super+↓` (transición del script) y los métodos
+  tradicionales nativos de KWin (doble clic en la barra de título, botón
+  restaurar, arrastrar la ventana, atajos nativos de restaurar).
+- `MINIMIZED → FLOATING` y `FULLSCREEN → FLOATING`: solo los métodos
+  tradicionales nativos de KWin (barra de tareas, Alt+Tab, botón o atajo nativo
+  correspondiente); el script no añade atajos propios para estas dos salidas.
 
 ### 6.2 Barra de acción (transición global)
 
@@ -412,14 +421,16 @@ y Snap Assist) es ortogonal al grafo directo:
 
 ### 6.3 Fullscreen y minimizado
 
-- **Fullscreen:** entra desde cualquier estado acoplable; al salir vuelve al
-  estado previo (`MAXIMIZED` o la ranura de origen) si sigue siendo válido; si
-  no, a `FLOATING`.
+- **Fullscreen:** entra desde cualquier estado acoplable; al salir (solo por
+  métodos tradicionales nativos de KWin, sin atajos propios del script) vuelve
+  al estado previo (`MAXIMIZED` o la ranura de origen) si sigue siendo válido;
+  si no, a `FLOATING`.
 - **Minimizado:** desde una zona o maximizado conserva la ranura/estado como
-  reserva; al restaurar vuelve a su ranura si sigue libre y, si fue robada,
-  pasa a `FLOATING`. Al minimizar no ocupa hueco para Snap Assist. La reserva
-  nunca deja la zona inutilizable para otras ventanas: no cuenta como ocupación
-  y cualquier snap que use esa ranura la desplaza (R8).
+  reserva; al restaurar (solo por métodos tradicionales nativos de KWin, sin
+  atajos propios del script) vuelve a su ranura si sigue libre y, si fue
+  robada, pasa a `FLOATING`. Al minimizar no ocupa hueco para Snap Assist. La
+  reserva nunca deja la zona inutilizable para otras ventanas: no cuenta como
+  ocupación y cualquier snap que use esa ranura la desplaza (R8).
 
 ### 6.4 Intercambio de ventanas por defecto
 
@@ -606,9 +617,10 @@ registro.
   (`reservedMinimized`): no ocupa hueco para Snap Assist ni candidatos, no
   bloquea el uso de la ranura por otras ventanas y puede ser desplazada. Si otra
   ventana hace snap en su ranura (o en una zona que la solape), la reserva se
-  elimina (la minimizada sigue minimizada y no recibe geometría). Al restaurar:
-  si la reserva sigue, se reaplica la geometría de la ranura; si fue robada, la
-  ventana restaura a `FLOATING`.
+  elimina (la minimizada sigue minimizada y no recibe geometría). Al restaurar
+  (solo por métodos tradicionales nativos de KWin, sin atajos propios del
+  script): si la reserva sigue, se reaplica la geometría de la ranura; si fue
+  robada, la ventana restaura a `FLOATING`.
 - **R9. Cierre.** `windowRemoved` elimina la asignación al instante y libera la
   ranura. **No hay reflujo automático** de las demás ventanas ni se abre Snap
   Assist por cerrar una ventana. Si había overlays abiertos, el FSM de UI
@@ -862,11 +874,22 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   ocupación/Snap Assist y se elimina en cuanto otra ventana hace snap sobre
   ella o sobre una zona que la solape, de modo que la minimizada restaura
   después como `FLOATING`. Se mantiene la reserva de R8.
+- **Confirmaciones del 2026-12-19 (pregunta 1, retorno a FLOATING):**
+  `MAXIMIZED → FLOATING` se dispara con `Super+↓` y con los métodos
+  tradicionales nativos de KWin; `MINIMIZED → FLOATING` y la salida de
+  `FULLSCREEN` se realizan solo por métodos tradicionales nativos de KWin. El
+  script no añade atajos propios para restaurar minimizadas ni para salir de
+  fullscreen.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
 ### Resueltas (2026-12-19)
 
+1. **Resuelta:** `MAXIMIZED → FLOATING` por `Super+↓` y por los métodos
+   tradicionales nativos de KWin; `MINIMIZED → FLOATING` y `FULLSCREEN →
+   FLOATING` solo por métodos tradicionales nativos de KWin. La reserva
+   minimizada no inutiliza la ranura: no cuenta como ocupación y es desplazable
+   al instante por cualquier snap que la solape (R8).
 4. **Resuelta (sí):** gesto de resize en Plasma/KWin confirmado; R17 se activa
    con cualquier `mode = resize` (`Super+clic derecho` por defecto en este
    entorno sin `MouseBindings` personalizados; `Super+clic izquierdo` si se
@@ -880,12 +903,6 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### Pendientes
 
-1. **Aclarada (reserva minimizada):** la reserva no hace inutilizable la zona
-   para otras ventanas; como no cuenta como ocupación y es desplazable al
-   instante por cualquier snap que la solape (R8), se mantiene la reserva.
-   Siguen pendientes de confirmación explícita las transiciones
-   `MAXIMIZED → FLOATING: restaurar`, `MINIMIZED → FLOATING: restaurar` y el
-   retorno de `FULLSCREEN`.
 2. Validar el caso de destino subdividido en varias ventanas (p. ej. `RIGHT`
    ocupado por `TR` + `BR` al pedir el intercambio contra una ventana en
    `LEFT`): el SRS deja el fallback R4 (evict/rechazo) salvo dirección

@@ -452,20 +452,45 @@ ejecuta con la **misma tecla de transición**, sin modificador adicional
   `TOP ↔ BOTTOM` y cualquier otro par alcanzado por la sección 6.1) y a todas
   las combinaciones de ocupación, en cualquier dirección y lado de la
   pantalla.
-- **Condiciones:** ambas ventanas deben ser elegibles (R1), estar en la misma
-  pantalla/escritorio y no minimizadas; el destino debe tener un único
-  ocupante `X` y ambas ventanas deben caber en la ranura que reciben. Cada una
-  conserva su `restoreRect` (R5); las geometrías se reafirman con R13.
+- **Condiciones (swap 1-a-1):** ambas ventanas deben ser elegibles (R1), estar
+  en la misma pantalla/escritorio y no minimizadas; el destino debe tener un
+  único ocupante visible `X` y ambas ventanas deben caber en la ranura que
+  reciben. Cada una conserva su `restoreRect` (R5); las geometrías se reafirman
+  con R13.
 - **Destino libre:** si `B` no está ocupada, se aplica la transición normal.
 - **Destino con reserva minimizada:** no hay intercambio con una ventana
   minimizada; se aplica R8 (la reserva se libera si el snap la ocupa).
-- **Destino con varios ocupantes** (por ejemplo `RIGHT` subdividido en `TR` y
-  `BR`): no hay intercambio 1-a-1 posible; se aplica la resolución normal de R4
-  (rechazo o evict según el caso) salvo que la dirección identifique de forma
-  unívoca a una única ventana destino.
+- **Destino subdividido — swap de bloque (1 ↔ N) (resuelto, pregunta 2):** si
+  `B` tiene varios ocupantes visibles, se aplica el intercambio por bloque
+  cuando `W` parte de una ranura canónica `A` sin redimensionar (`resized ==
+  false`) y los ocupantes `X1…Xn` cumplen:
+  - son elegibles (R1), están en la misma pantalla/escritorio y no
+    redimensionados (`resized == false`);
+  - sus ranuras canónicas forman una **partición limpia** de `B`: disjuntas dos
+    a dos y su unión cubre exactamente `B` (sin huecos ni solapes parciales);
+    las reservas minimizadas se ignoran y eliminan según R8;
+  - al aplicar a cada `Xi` su posición relativa dentro de `B` sobre la ranura
+    `A` (fracciones normalizadas de su ranura respecto a `B`, proyectadas sobre
+    `A`), el resultado coincide con una de las 20 ranuras canónicas y respeta
+    el `minFrame` de `Xi`; `W` cabe en `B`.
+
+  Resultado: `W → B` (ranura canónica `B`, `resized: false`) y cada `Xi →` la
+  ranura canónica resultante del mapeo dentro de `A`. Todas conservan
+  `restoreRect`; las geometrías se reafirman con R13. El swap de bloque tiene
+  prioridad sobre la transición normal y sobre evict, y es el comportamiento
+  por defecto sin modificador extra.
+- **Ejemplo canónico (bloque):** `W` en `LEFT`, `RIGHT` ocupado por `TR` + `BR`.
+  `Super+→`: `W → RIGHT`, `TR → TL` y `BR → BL`. Después, con `W` en `RIGHT`,
+  `Super+←` deshace el intercambio: `W → LEFT`, `TL → TR`, `BL → BR`.
+- **Fallback de destino subdividido:** si no se cumple alguna condición del
+  swap de bloque (ocupantes redimensionados, huecos, solapes parciales, mapeo
+  que no cae en ranura canónica, `minFrame`, distinta pantalla/escritorio o
+  ventana no elegible), se aplica R4: rechazo si `B` no cumple el mínimo de `W`
+  o evict si procede.
 - **Vía barra de acción (`snapTo`):** aplica la misma prioridad de swap por
-  defecto de R4, sin tecla modificadora; si no hay `S0` desde el que
-  intercambiar (ventana flotante), se resuelve con evict.
+  defecto de R4 y el swap de bloque 1 ↔ N cuando `W` tiene ranura canónica
+  origen `S0` sin redimensionar; si no hay `S0` desde el que intercambiar
+  (ventana flotante), se resuelve con evict.
 
 ### 6.5 Redimensionado con ventanas adyacentes
 
@@ -592,8 +617,8 @@ registro.
   |---|---|---|
   | Libre | Ninguna asignación solapa `S` | `W → S`; se libera su ranura anterior si la tenía |
   | Misma ranura | `W` ya está en `S` | No-op de geometría; se actualiza contexto |
-  | Swap | `W` tiene ranura origen `S0`, hay exactamente una `X` no minimizada que ocupa `S`, y `S0` cumple el mínimo de `X` | `W → S` y `X → S0`; cada una conserva su `restoreRect`. Es el comportamiento por defecto, sin modificador extra |
-  | Evict | Cualquier otro caso con solapes: `W` flotante sin `S0`, varias `X`, solape parcial, `X` no cabe en `S0`, `X` minimizada | `W → S`; toda `X` asignada que solape `S` pierde la asignación; las no minimizadas vuelven a su `restoreRect` (recortado al área útil), las minimizadas siguen minimizadas con su geometría; se libera `S0` |
+  | Swap | `W` tiene ranura origen `S0`, hay exactamente una `X` no minimizada que ocupa `S`, y `S0` cumple el mínimo de `X`; o hay varios `X` visibles que forman una partición limpia de `S` y procede el swap de bloque 1 ↔ N (sección 6.4) | 1-a-1: `W → S` y `X → S0`; bloque: `W → S` y cada `Xi` a su ranura mapeada en `S0`. Cada una conserva su `restoreRect`. Es el comportamiento por defecto, sin modificador extra |
+  | Evict | Cualquier otro caso con solapes: `W` flotante sin `S0`, varias `X` que no forman partición limpia o no cumplen el swap de bloque, solape parcial, `X` no cabe en `S0`, `X` minimizada | `W → S`; toda `X` asignada que solape `S` pierde la asignación; las no minimizadas vuelven a su `restoreRect` (recortado al área útil), las minimizadas siguen minimizadas con su geometría; se libera `S0` |
   | Flotante no registrada | Una flotante cubre ≥ 85 % de `S` | No se toca; `W` queda encima si la acción es de usuario |
   | No cabe | `S` < tamaño mínimo de `W` | Rechazo, sin cambios |
 
@@ -669,7 +694,10 @@ registro.
   evict, usando el mismo atajo `Super+flecha` sin modificador adicional. La
   regla completa y sus condiciones están en la sección 6.4 y extiende el caso
   Swap de R4 a todo el grafo de transiciones (todas las direcciones y pares
-  posibles). En ventanas redimensionadas intercambia sus `rect` efectivos.
+  posibles), incluido el swap de bloque 1 ↔ N cuando el destino está subdividido
+  por una partición limpia. En ventanas redimensionadas el swap 1-a-1
+  intercambia sus `rect` efectivos; el swap de bloque exige ventanas sin
+  redimensionar y ranuras canónicas.
 - **R16. Redimensionado con adyacentes.** `Super+Shift+flecha` es el único
   flujo de teclado que exige modificador extra. Desplaza el borde del foco en
   la dirección indicada y ajusta inversamente a las ventanas adyacentes que
@@ -741,8 +769,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 - `slotOf`, `slotRect`, `slotKey`, `slotsOverlap`, `sameSlot`.
 - Transiciones directas del FSM de ventana (sección 6.1), transiciones
-  globales de barra de acción/fullscreen y resolución de intercambios
-  (sección 6.4, p. ej. `planTransition(state, direction, assignments)`).
+  globales de barra de acción/fullscreen y resolución de intercambios 1-a-1 y
+  swap de bloque 1 ↔ N (sección 6.4, p. ej.
+  `planTransition(state, direction, assignments)` y
+  `planGroupSwap(assignments, focusedWindow, targetSlot, minFrame)`).
 - `planSnap(assignments, window, targetSlot, minFrame)` puro: devuelve
   `reject` / `noop` / `assign` / `swap` / `evict` con ventanas y ranuras
   destino; `swap` es el resultado por defecto cuando procede.
@@ -761,6 +791,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 - `isReservedMinimized` y exclusión de reservas en la ocupación.
 - Tests nuevos para R1–R18: swap por defecto sin modificador en todos los pares
   y direcciones (incluido `TR ↔ BR` con `Super+↓/↑` y prioridad sobre `RIGHT`);
+  swap de bloque 1 ↔ N (`LEFT` ↔ `RIGHT` con `TR`+`BR` → `TL`+`BL`, reversible,
+  conservación de `restoreRect`) y fallback R4 si la partición no es limpia, no
+  mapea a ranura canónica o no cumple `minFrame`, excluyendo reservas
+  minimizadas;
   swap solo si ambas ventanas caben; evict con varias conflictivas, solape
   parcial o minimizada; rechazo por tamaño mínimo; invalidación de `lastSlot`;
   ocupación al 85 %; conservación de `restoreRect` en saltos y swaps;
@@ -804,8 +838,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   (5.5), barra de acción global y reglas R1–R18.
 - Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
   sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
-  ventanas ocurren por defecto con la misma tecla de transición y sin
-  modificador extra; `Super+Shift+flecha` y `Super` + clic y arrastrar
+  ventanas (1-a-1 y por bloque 1 ↔ N) ocurren por defecto con la misma tecla de
+  transición y sin modificador extra; `Super+Shift+flecha` y `Super` + clic y arrastrar
   (`mode = resize`) redimensionan foco y adyacentes sin solapes y respetando
   mínimos; un gesto de resize sobre `ZONED` no abre picker/Snap Assist ni
   dispara snap por banda superior; Snap Assist ocupa zonas vacías; al acoplar por
@@ -881,6 +915,14 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   script no añade atajos propios para restaurar minimizadas ni para salir de
   fullscreen.
 
+- **Pregunta 2 resuelta — swap de bloque (1 ↔ N):** sustituye el fallback R4
+  cuando el destino está subdividido por varios ocupantes visibles que forman
+  una partición limpia y el mapeo relativo a ranuras canónicas respeta
+  `minFrame`: `W → B` y cada `Xi →` su sub-ranura en `A`, conservando
+  `restoreRect`; es reversible (ej. `LEFT` ↔ `RIGHT` con `TR`+`BR` →
+  `TL`+`BL`) y tiene prioridad sobre evict. Si no se cumplen las condiciones,
+  se mantiene el fallback R4.
+
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
 ### Resueltas (2026-12-19)
@@ -890,6 +932,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
    FLOATING` solo por métodos tradicionales nativos de KWin. La reserva
    minimizada no inutiliza la ranura: no cuenta como ocupación y es desplazable
    al instante por cualquier snap que la solape (R8).
+2. **Resuelta — swap de bloque 1 ↔ N:** con el destino subdividido por varios
+   ocupantes visibles que forman una partición limpia y cuyo mapeo relativo cae
+   en ranuras canónicas respetando `minFrame`, `W` ocupa el destino y los
+   ocupantes se reparten la ranura origen conservando su posición relativa
+   (sección 6.4, R15); si no se cumplen las condiciones, fallback R4.
 4. **Resuelta (sí):** gesto de resize en Plasma/KWin confirmado; R17 se activa
    con cualquier `mode = resize` (`Super+clic derecho` por defecto en este
    entorno sin `MouseBindings` personalizados; `Super+clic izquierdo` si se
@@ -903,10 +950,6 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### Pendientes
 
-2. Validar el caso de destino subdividido en varias ventanas (p. ej. `RIGHT`
-   ocupado por `TR` + `BR` al pedir el intercambio contra una ventana en
-   `LEFT`): el SRS deja el fallback R4 (evict/rechazo) salvo dirección
-   unívoca; confirmar si se desea otra política.
 3. Validar la convención de redimensionado: la flecha indica la dirección en
    la que crece el foco, el borde se desplaza en pasos de `resizeStep` y para
    devolver espacio se expande el vecino en sentido contrario; confirmar si se

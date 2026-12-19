@@ -682,6 +682,299 @@ function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
 }
 
 // --------------------------------------------------------------------------
+// Resize planning (sections 6.5 / 6.6, R16 / R17)
+// --------------------------------------------------------------------------
+
+// Effective rect of an assignment: the custom rect when resized, otherwise
+// the canonical slot rect.
+function assignmentRect(assignment, area, gap) {
+    if (!assignment) {
+        return null;
+    }
+    if (assignment.resized && assignment.rect) {
+        var r = assignment.rect;
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+    }
+    return slotRect(normalizeSlot(assignment.slot), area, gap);
+}
+
+function rectCopy(r) {
+    return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+}
+
+function rectsEqual(a, b) {
+    return !!a && !!b && a.x === b.x && a.y === b.y
+        && a.width === b.width && a.height === b.height;
+}
+
+function sameScope(a, b) {
+    if (!a || !b) {
+        return true;
+    }
+    if (a.screenName && b.screenName && a.screenName !== b.screenName) {
+        return false;
+    }
+    if (a.desktopId !== null && a.desktopId !== undefined
+            && b.desktopId !== null && b.desktopId !== undefined
+            && String(a.desktopId) !== String(b.desktopId)) {
+        return false;
+    }
+    return true;
+}
+
+function overlap1D(a0, aLen, b0, bLen) {
+    return Math.min(a0 + aLen, b0 + bLen) - Math.max(a0, b0);
+}
+
+// Plan a resize of `focusedWindow` and its adjacent windows (sections 6.5 /
+// 6.6, R16 / R17). `deltas` is {left?, right?, up?, down?} in pixels, signed:
+// positive values grow the focus through that edge, negative values shrink it
+// (mouse drag); a corner combines two edges. Keyboard uses a single edge with
+// the resizeStep delta; mouse reuses this with a snapshot of the rects taken
+// at gesture start and deltas derived from the pointer.
+//
+// Returns:
+//   {
+//     type: "resize" | "noop",
+//     rects: [{window, rect}],    // focus first, then changed neighbours
+//     focusedRect: {x, y, width, height},
+//     requested: {left, right, up, down},
+//     applied: {left, right, up, down},
+//     limited: bool,
+//     reasons: [{edge: "left"|"right"|"up"|"down",
+//                reason: "screen"|"minFrame"|"gap", windows: []}]
+//   }
+// Neighbours touching the moved edge cede the same distance on their side
+// (the border stays straight); windows beyond a free gap cap the growth while
+// preserving snapGap ("gap"); the screen edge caps it ("screen"); the focus or
+// a neighbour reaching its minimum frame caps it ("minFrame"). `minFrame`
+// accepts {width, height} or a function (window, slot).
+function planResize(assignments, focusedWindow, deltas, minFrame, area, gap) {
+    var g = gap || 0;
+    var requested = { left: 0, right: 0, up: 0, down: 0 };
+    var applied = { left: 0, right: 0, up: 0, down: 0 };
+    var reasons = [];
+    var result = {
+        type: "noop",
+        rects: [],
+        focusedRect: null,
+        requested: requested,
+        applied: applied,
+        limited: false,
+        reasons: reasons
+    };
+    var list = assignments || [];
+    var focus = assignmentOf(list, focusedWindow);
+    if (!focusedWindow || !area || !focus || focus.suspended || focus.reservedMinimized) {
+        result.reason = "floating";
+        return result;
+    }
+    var focusRect = assignmentRect(focus, area, g);
+    if (!focusRect) {
+        result.reason = "slot";
+        return result;
+    }
+    var originalFocus = rectCopy(focusRect);
+    var src = deltas || {};
+    requested.left = Number(src.left) || 0;
+    requested.right = Number(src.right) || 0;
+    requested.up = Number(src.up) || 0;
+    requested.down = Number(src.down) || 0;
+
+    var focusMin = minFrameOf(minFrame, focusedWindow, focus.slot) || { width: 1, height: 1 };
+    focusMin = { width: Math.max(1, Number(focusMin.width) || 1),
+        height: Math.max(1, Number(focusMin.height) || 1) };
+
+    var others = [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (!a || a.window === focusedWindow || a.suspended || a.reservedMinimized || !a.slot) {
+            continue;
+        }
+        if (!sameScope(a, focus)) {
+            continue;
+        }
+        var r = assignmentRect(a, area, g);
+        if (!r) {
+            continue;
+        }
+        var mf = minFrameOf(minFrame, a.window, a.slot) || { width: 1, height: 1 };
+        others.push({
+            window: a.window,
+            rect: r,
+            original: rectCopy(r),
+            min: { width: Math.max(1, Number(mf.width) || 1), height: Math.max(1, Number(mf.height) || 1) }
+        });
+    }
+
+    function uniqueWindows(windows) {
+        var out = [];
+        for (var k = 0; k < windows.length; k++) {
+            if (out.indexOf(windows[k]) < 0) {
+                out.push(windows[k]);
+            }
+        }
+        return out;
+    }
+
+    function processEdge(edge, dreq) {
+        if (!dreq) {
+            return;
+        }
+        var f = focusRect;
+        var touching = [];
+        var obstacles = [];
+        var limits = [];
+        var lo;
+        var k;
+        if (edge === "left" || edge === "right") {
+            var edgeX = edge === "left" ? f.x : f.x + f.width;
+            for (k = 0; k < others.length; k++) {
+                var oh = others[k];
+                var rh = oh.rect;
+                if (overlap1D(f.y, f.height, rh.y, rh.height) <= 0) {
+                    continue;
+                }
+                if (edge === "right") {
+                    if (Math.abs(rh.x - (edgeX + 2 * g)) <= 1) {
+                        touching.push(oh);
+                        limits.push({ reason: "minFrame", limit: rh.width - oh.min.width, windows: [oh.window] });
+                    } else if (rh.x > edgeX + 2 * g + 1) {
+                        obstacles.push(oh);
+                        limits.push({ reason: "gap", limit: rh.x - 2 * g - edgeX, windows: [oh.window] });
+                    }
+                } else {
+                    var leftRight = rh.x + rh.width;
+                    if (Math.abs((leftRight + 2 * g) - edgeX) <= 1) {
+                        touching.push(oh);
+                        limits.push({ reason: "minFrame", limit: rh.width - oh.min.width, windows: [oh.window] });
+                    } else if (leftRight < edgeX - 2 * g - 1) {
+                        obstacles.push(oh);
+                        limits.push({ reason: "gap", limit: edgeX - leftRight - 2 * g, windows: [oh.window] });
+                    }
+                }
+            }
+            if (edge === "right") {
+                limits.push({ reason: "screen", limit: (area.x + area.width - g) - edgeX, windows: [] });
+                lo = focusMin.width - f.width;
+            } else {
+                limits.push({ reason: "screen", limit: edgeX - (area.x + g), windows: [] });
+                lo = focusMin.width - f.width;
+            }
+        } else {
+            var edgeY = edge === "up" ? f.y : f.y + f.height;
+            for (k = 0; k < others.length; k++) {
+                var ov = others[k];
+                var rv = ov.rect;
+                if (overlap1D(f.x, f.width, rv.x, rv.width) <= 0) {
+                    continue;
+                }
+                if (edge === "up") {
+                    var bottomV = rv.y + rv.height;
+                    if (Math.abs((bottomV + 2 * g) - edgeY) <= 1) {
+                        touching.push(ov);
+                        limits.push({ reason: "minFrame", limit: rv.height - ov.min.height, windows: [ov.window] });
+                    } else if (bottomV < edgeY - 2 * g - 1) {
+                        obstacles.push(ov);
+                        limits.push({ reason: "gap", limit: edgeY - bottomV - 2 * g, windows: [ov.window] });
+                    }
+                } else {
+                    if (Math.abs(rv.y - (edgeY + 2 * g)) <= 1) {
+                        touching.push(ov);
+                        limits.push({ reason: "minFrame", limit: rv.height - ov.min.height, windows: [ov.window] });
+                    } else if (rv.y > edgeY + 2 * g + 1) {
+                        obstacles.push(ov);
+                        limits.push({ reason: "gap", limit: rv.y - 2 * g - edgeY, windows: [ov.window] });
+                    }
+                }
+            }
+            limits.push({ reason: "screen", limit: edge === "up"
+                ? edgeY - (area.y + g)
+                : (area.y + area.height - g) - edgeY, windows: [] });
+            lo = focusMin.height - f.height;
+        }
+        var hi = Infinity;
+        for (k = 0; k < limits.length; k++) {
+            if (limits[k].limit < hi) {
+                hi = limits[k].limit;
+            }
+        }
+        var d = Math.min(Math.max(dreq, lo), hi);
+        if (Math.abs(d - dreq) > 1e-9) {
+            if (dreq > hi + 1e-9) {
+                var kinds = ["minFrame", "gap", "screen"];
+                for (var ki = 0; ki < kinds.length; ki++) {
+                    var kind = kinds[ki];
+                    var hit = false;
+                    var wins = [];
+                    for (k = 0; k < limits.length; k++) {
+                        if (limits[k].reason === kind && Math.abs(limits[k].limit - hi) <= 1e-9) {
+                            hit = true;
+                            wins = wins.concat(limits[k].windows);
+                        }
+                    }
+                    if (hit) {
+                        reasons.push({ edge: edge, reason: kind, windows: uniqueWindows(wins) });
+                        break;
+                    }
+                }
+            } else if (dreq < lo - 1e-9) {
+                reasons.push({ edge: edge, reason: "minFrame", windows: [focusedWindow] });
+            }
+        }
+        applied[edge] = d;
+        if (edge === "right") {
+            f.width += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.x += d;
+                touching[k].rect.width -= d;
+            }
+        } else if (edge === "left") {
+            f.x -= d;
+            f.width += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.width -= d;
+            }
+        } else if (edge === "down") {
+            f.height += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.y += d;
+                touching[k].rect.height -= d;
+            }
+        } else {
+            f.y -= d;
+            f.height += d;
+            for (k = 0; k < touching.length; k++) {
+                touching[k].rect.height -= d;
+            }
+        }
+    }
+
+    processEdge("left", requested.left);
+    processEdge("right", requested.right);
+    processEdge("up", requested.up);
+    processEdge("down", requested.down);
+
+    var changed = false;
+    if (!rectsEqual(focusRect, originalFocus)) {
+        result.rects.push({ window: focusedWindow, rect: rectCopy(focusRect) });
+        changed = true;
+    }
+    for (i = 0; i < others.length; i++) {
+        var o = others[i];
+        if (!rectsEqual(o.rect, o.original)) {
+            result.rects.push({ window: o.window, rect: rectCopy(o.rect) });
+            changed = true;
+        }
+    }
+    result.type = changed ? "resize" : "noop";
+    result.focusedRect = rectCopy(focusRect);
+    result.limited = reasons.length > 0;
+    return result;
+}
+
+// --------------------------------------------------------------------------
 // Window transitions (section 6.1 / 6.4, R15)
 // --------------------------------------------------------------------------
 //

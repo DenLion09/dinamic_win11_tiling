@@ -18,6 +18,7 @@ const exported = [
     "postSnapDecision", "normalizeSlot", "assignmentOf", "minFrameOf",
     "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
     "slotState", "layoutZoneForSlot", "planTransition",
+    "assignmentRect", "planResize",
     "clampNumber", "boolValue"
 ];
 
@@ -623,6 +624,174 @@ test("transitions from MAXIMIZED snap or restore and evict occupied targets", ()
     const fresh = Logic.planTransition([], W, "left", "MAXIMIZED", null, a, 0);
     assert.equal(fresh.type, "assign");
     assert.equal(fresh.moves[0].slot.id, "Lhalf");
+});
+
+test("assignmentRect uses the custom rect when resized and the slot rect otherwise", () => {
+    const a = area(0, 0, 1920, 1080);
+    const plain = assignment({ name: "W" }, "Lhalf");
+    assert.deepEqual(Logic.assignmentRect(plain, a, 0), { x: 0, y: 0, width: 960, height: 1080 });
+    assert.deepEqual(Logic.assignmentRect(plain, a, 8), { x: 8, y: 8, width: 944, height: 1064 });
+    const custom = assignment({ name: "W" }, "Lhalf", { resized: true, rect: { x: 10, y: 20, width: 700, height: 500 } });
+    assert.deepEqual(Logic.assignmentRect(custom, a, 8), { x: 10, y: 20, width: 700, height: 500 });
+    assert.equal(Logic.assignmentRect(null, a, 0), null);
+});
+
+test("planResize grows a window into free space and clamps to the screen edge", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" };
+    const w = assignment(W, "TL");
+    const p = Logic.planResize([w], W, { right: 100 }, null, a, 0);
+    assert.equal(p.type, "resize");
+    assert.equal(p.limited, false);
+    assert.deepEqual(p.rects, [{ window: W, rect: { x: 0, y: 0, width: 1060, height: 540 } }]);
+    assert.equal(p.rects[0].window, W);
+    assert.equal(p.applied.right, 100);
+    assert.equal(p.focusedRect.width, 1060);
+    // Source assignment untouched (pure).
+    assert.equal(w.rect, null);
+    assert.equal(w.resized, false);
+
+    // Screen edge: LEFT (960 wide) can only grow 960.
+    const p2 = Logic.planResize([assignment(W, "Lhalf")], W, { right: 2000 }, null, a, 0);
+    assert.equal(p2.type, "resize");
+    assert.equal(p2.applied.right, 960);
+    assert.equal(p2.limited, true);
+    assert.deepEqual(p2.reasons, [{ edge: "right", reason: "screen", windows: [] }]);
+    assert.deepEqual(p2.focusedRect, { x: 0, y: 0, width: 1920, height: 1080 });
+
+    // Blocked against the left screen edge: limited with applied 0.
+    const pLeft = Logic.planResize([assignment(W, "Lhalf")], W, { left: 50 }, null, a, 0);
+    assert.equal(pLeft.type, "noop");
+    assert.equal(pLeft.applied.left, 0);
+    assert.equal(pLeft.limited, true);
+    assert.deepEqual(pLeft.reasons, [{ edge: "left", reason: "screen", windows: [] }]);
+});
+
+test("planResize pushes one or several adjacent windows and stops at their minFrame", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    const mf = { width: 900, height: 100 };
+
+    const w = assignment(W, "Rhalf");
+    const x = assignment(X, "Lhalf");
+    const p = Logic.planResize([w, x], W, { left: 100 }, mf, a, 0);
+    // X can only give 60 px before its minFrame: requested 100 is clipped.
+    assert.equal(p.type, "resize");
+    assert.equal(p.limited, true);
+    assert.deepEqual(p.rects, [
+        { window: W, rect: { x: 900, y: 0, width: 1020, height: 1080 } },
+        { window: X, rect: { x: 0, y: 0, width: 900, height: 1080 } }
+    ]);
+    assert.equal(p.applied.left, 60);
+    assert.deepEqual(p.reasons, [{ edge: "left", reason: "minFrame", windows: [X] }]);
+
+    // LEFT against two stacked windows on the right: both cede equally.
+    const wL = assignment(W, "Lhalf");
+    const tr = assignment(X, "TR");
+    const br = assignment(Y, "BR");
+    const p2 = Logic.planResize([wL, tr, br], W, { right: 50 }, mf, a, 0);
+    assert.equal(p2.type, "resize");
+    assert.equal(p2.limited, false);
+    assert.deepEqual(p2.rects.map((e) => [e.window.name, e.rect]), [
+        ["W", { x: 0, y: 0, width: 1010, height: 1080 }],
+        ["X", { x: 1010, y: 0, width: 910, height: 540 }],
+        ["Y", { x: 1010, y: 540, width: 910, height: 540 }]
+    ]);
+    // Both neighbours hit minFrame 900 at the same time.
+    const p3 = Logic.planResize([wL, tr, br], W, { right: 100 }, mf, a, 0);
+    assert.equal(p3.applied.right, 60);
+    assert.equal(p3.limited, true);
+    assert.deepEqual(p3.reasons, [{ edge: "right", reason: "minFrame", windows: [X, Y] }]);
+    assert.equal(p3.focusedRect.width, 1020);
+    assert.deepEqual(p3.rects.slice(1).map((e) => e.rect.width), [900, 900]);
+});
+
+test("planResize keeps snapGap between windows and stops at the minimum separation", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const w = assignment(W, "Lhalf");
+    const x = assignment(X, "Rhalf");
+    // gap 8: window rects are inset 8 px, so adjacent windows are 16 px apart.
+    assert.deepEqual(Logic.assignmentRect(w, a, 8), { x: 8, y: 8, width: 944, height: 1064 });
+    assert.deepEqual(Logic.assignmentRect(x, a, 8), { x: 968, y: 8, width: 944, height: 1064 });
+    const p = Logic.planResize([w, x], W, { right: 100 }, { width: 800, height: 100 }, a, 8);
+    assert.equal(p.type, "resize");
+    assert.equal(p.applied.right, 100);
+    assert.deepEqual(p.rects[1].rect, { x: 1068, y: 8, width: 844, height: 1064 });
+    // Separation stays exactly 2 * gap.
+    assert.equal(p.rects[1].rect.x - (p.rects[0].rect.x + p.rects[0].rect.width), 16);
+
+    // A non-touching window beyond a free gap caps the growth preserving gap.
+    const customX = assignment(X, "Rhalf", { resized: true, rect: { x: 1100, y: 8, width: 100, height: 200 } });
+    const pGap = Logic.planResize([w, customX], W, { right: 300 }, null, a, 8);
+    assert.equal(pGap.applied.right, 132);
+    assert.equal(pGap.limited, true);
+    assert.deepEqual(pGap.reasons, [{ edge: "right", reason: "gap", windows: [X] }]);
+    assert.equal(1100 - (pGap.rects[0].rect.x + pGap.rects[0].rect.width), 16);
+});
+
+test("planResize shrinks the focus when the delta is negative and stops at its minFrame", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const w = assignment(W, "Lhalf");
+    const x = assignment(X, "Rhalf");
+    const p = Logic.planResize([w, x], W, { right: -100 }, { width: 1, height: 1 }, a, 0);
+    assert.equal(p.type, "resize");
+    assert.equal(p.applied.right, -100);
+    assert.deepEqual(p.rects, [
+        { window: W, rect: { x: 0, y: 0, width: 860, height: 1080 } },
+        { window: X, rect: { x: 860, y: 0, width: 1060, height: 1080 } }
+    ]);
+    // Focus minFrame is 900 wide: only -60 is possible.
+    const p2 = Logic.planResize([assignment(W, "Lhalf"), assignment(X, "Rhalf")], W,
+        { right: -200 }, { width: 900, height: 100 }, a, 0);
+    assert.equal(p2.applied.right, -60);
+    assert.equal(p2.limited, true);
+    assert.deepEqual(p2.reasons, [{ edge: "right", reason: "minFrame", windows: [W] }]);
+    assert.equal(p2.focusedRect.width, 900);
+    assert.equal(p2.rects[1].rect.width, 1020);
+});
+
+test("planResize supports corner drags (two axes) and ignores suspended or other-scope windows", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    const p = Logic.planResize([
+        assignment(W, "TL"), assignment(X, "TR"), assignment(Y, "BL")
+    ], W, { right: 100, down: 100 }, null, a, 0);
+    assert.equal(p.type, "resize");
+    assert.equal(p.limited, false);
+    assert.deepEqual(p.rects, [
+        { window: W, rect: { x: 0, y: 0, width: 1060, height: 640 } },
+        { window: X, rect: { x: 1060, y: 0, width: 860, height: 540 } },
+        { window: Y, rect: { x: 0, y: 640, width: 960, height: 440 } }
+    ]);
+
+    // Suspended / minimized-reservation / other-screen windows do not constrain.
+    const suspended = assignment(X, "Rhalf", { suspended: true });
+    const reserved = assignment(Y, "Rhalf", { reservedMinimized: true });
+    const other = assignment(Y, "Rhalf", { screenName: "HDMI-1" });
+    const w = assignment(W, "Lhalf", { screenName: "eDP-1" });
+    const px = Logic.planResize([w, suspended, reserved, other], W, { right: 100 }, null, a, 0);
+    assert.equal(px.type, "resize");
+    assert.equal(px.limited, false);
+    assert.equal(px.focusedRect.width, 1060);
+    assert.deepEqual(px.rects.map((e) => e.window), [W]);
+
+    // Delta zero is a no-op; unassigned windows too.
+    const zero = Logic.planResize([w], W, {}, null, a, 0);
+    assert.equal(zero.type, "noop");
+    assert.equal(zero.limited, false);
+    const floating = Logic.planResize([w], X, { right: 50 }, null, a, 0);
+    assert.equal(floating.type, "noop");
+    assert.equal(floating.reason, "floating");
+    // A fully blocked step reports limited with applied 0 and no rect changes.
+    const blocked = Logic.planResize([assignment(W, "Lhalf"), assignment(X, "Rhalf")], W,
+        { right: 50 }, { width: 960, height: 1 }, a, 0);
+    assert.equal(blocked.type, "noop");
+    assert.equal(blocked.limited, true);
+    assert.equal(blocked.applied.right, 0);
+    assert.deepEqual(blocked.rects, []);
+    assert.deepEqual(blocked.reasons, [{ edge: "right", reason: "minFrame", windows: [X] }]);
 });
 
 test("clampNumber and boolValue coerce config values safely", () => {

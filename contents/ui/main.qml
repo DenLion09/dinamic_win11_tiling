@@ -98,6 +98,14 @@ PlasmaCore.Dialog {
         { key: "down",  seq: "Meta+Down",  label: "↓" }
     ]
 
+    // Super+Shift+arrow tiling resize (section 6.5).
+    readonly property var resizeKeys: [
+        { key: "left",  seq: "Meta+Shift+Left",  label: "←" },
+        { key: "right", seq: "Meta+Shift+Right", label: "→" },
+        { key: "up",    seq: "Meta+Shift+Up",    label: "↑" },
+        { key: "down",  seq: "Meta+Shift+Down",  label: "↓" }
+    ]
+
     // ------------------------------------------------------------------
     // UI FSM state
     // ------------------------------------------------------------------
@@ -143,6 +151,13 @@ PlasmaCore.Dialog {
     property var assistPlaced: []
     property var assistExcluded: []
     property var assistScreen: null
+
+    // Transient limit hint (section 6.5) and mouse tiling resize session
+    // (section 6.6). Neither belongs to the UI FSM.
+    property var limitHint: null
+    readonly property bool limitHintVisible: limitHint !== null
+    property var resizeSession: null
+    readonly property bool resizeActive: resizeSession !== null
 
     readonly property int assistCardW: 140
     readonly property int assistCardH: 100
@@ -775,6 +790,7 @@ PlasmaCore.Dialog {
 
     function onMoveStarted(window) {
         if (!window || window.deleted) return
+        clearLimitHint()
         if (pickerVisible) closePicker()
         if (assistOpen) closeAssist()
         if (uiState === "POST_SNAP") {
@@ -868,6 +884,7 @@ PlasmaCore.Dialog {
     }
 
     function onResizeStarted(window) {
+        clearLimitHint()
         if (pickerVisible) closePicker()
         if (assistOpen) closeAssist()
         if (uiState === "POST_SNAP") {
@@ -1157,6 +1174,7 @@ PlasmaCore.Dialog {
     }
 
     function onWindowActivated(window) {
+        clearLimitHint()
         if (assistOpen) {
             if (lastSnap && window === lastSnap.window) return
             if (assistPlaced.indexOf(window) >= 0) return
@@ -1169,6 +1187,7 @@ PlasmaCore.Dialog {
     }
 
     function onEnvironmentChanged() {
+        clearLimitHint()
         if (dragVisible) {
             retargetDrag()
             uiState = "DRAG_RETRACTED"
@@ -1201,13 +1220,72 @@ PlasmaCore.Dialog {
     }
 
     // ------------------------------------------------------------------
+    // Limit hint (section 6.5 / R16 / R17)
+    // ------------------------------------------------------------------
+    function clearLimitHint() {
+        if (limitHint !== null) limitHint = null
+        limitHintTimer.stop()
+    }
+
+    function limitMessage(reason) {
+        return reason === "screen" ? "Límite de pantalla"
+            : reason === "gap" ? "Separación mínima"
+            : "Tamaño mínimo"
+    }
+
+    function oppositeEdge(edge) {
+        return edge === "left" ? "right" : edge === "right" ? "left"
+            : edge === "up" ? "down" : "up"
+    }
+
+    function showLimitHint(plan, focusWindow, area) {
+        if (!plan || !plan.limited || !plan.reasons || plan.reasons.length === 0
+                || !plan.focusedRect || !area) {
+            clearLimitHint()
+            return
+        }
+        var rect = { x: plan.focusedRect.x, y: plan.focusedRect.y,
+            width: plan.focusedRect.width, height: plan.focusedRect.height }
+        var entries = []
+        var message = ""
+        for (var i = 0; i < plan.reasons.length; i++) {
+            var r = plan.reasons[i]
+            var neighbors = []
+            var wins = r.windows || []
+            for (var j = 0; j < wins.length; j++) {
+                if (wins[j] === focusWindow) continue
+                var na = Logic.assignmentOf(assignments, wins[j])
+                if (!na) continue
+                var nr = Logic.assignmentRect(na, area, snapGap)
+                if (nr) neighbors.push({ rect: nr, edge: oppositeEdge(r.edge) })
+            }
+            entries.push({ edge: r.edge, rect: rect, neighbors: neighbors, reason: r.reason })
+            if (message === "") message = limitMessage(r.reason)
+        }
+        var signature = JSON.stringify({ message: message, entries: entries })
+        if (limitHint !== null && limitHint.signature === signature) {
+            limitHintTimer.restart()
+            return
+        }
+        limitHint = {
+            area: { x: area.x, y: area.y, width: area.width, height: area.height },
+            entries: entries,
+            message: message,
+            signature: signature
+        }
+        limitHintTimer.restart()
+    }
+
+    // ------------------------------------------------------------------
     // Window transitions: Super+arrow (sections 6.1 / 6.4, R15)
     // ------------------------------------------------------------------
     function onTransition(direction) {
+        if (resizeActive) return
         var w = Workspace.activeWindow
         if (!w || w.deleted || !w.normalWindow || w.pid === -1 || !w.resizeable) return
         if (w.minimized || w.fullScreen) return
         if (dragVisible) return
+        clearLimitHint()
         if (pickerVisible) closePicker()
         if (assistOpen) closeAssist()
         if (uiState === "POST_SNAP") {
@@ -1264,6 +1342,61 @@ PlasmaCore.Dialog {
     }
 
     // ------------------------------------------------------------------
+    // Tiling resize: Super+Shift+arrow (section 6.5, R16)
+    // ------------------------------------------------------------------
+    function onResizeKey(direction) {
+        if (resizeActive) return
+        var w = Workspace.activeWindow
+        if (!w || w.deleted || !w.normalWindow || w.pid === -1 || !w.resizeable) return
+        if (w.minimized || w.fullScreen || w.maximizeMode !== 0) return
+        if (dragVisible) return
+        if (pickerVisible) closePicker()
+        if (assistOpen) closeAssist()
+        if (uiState === "POST_SNAP") {
+            settleTimer.stop()
+            lastSnap = null
+            uiState = "IDLE"
+        }
+        if (uiState === "HOVER_PENDING") {
+            hoverWindow = null
+            hoverDwellTimer.stop()
+            uiState = "IDLE"
+        }
+        pruneAssignments()
+        var a = Logic.assignmentOf(assignments, w)
+        if (!a || a.suspended || a.reservedMinimized) return
+        clearLimitHint()
+        var screen = w.output || Workspace.screens[0]
+        var area = areaForScreen(screen)
+        var step = (direction === "left" || direction === "right")
+            ? Math.max(1, Math.round(area.width * resizeStep / 100))
+            : Math.max(1, Math.round(area.height * resizeStep / 100))
+        var deltas = { left: 0, right: 0, up: 0, down: 0 }
+        deltas[direction] = step
+        var mf = function (win, slot) { return root.minFrameSize(win) }
+        var plan = Logic.planResize(assignments, w, deltas, mf, area, snapGap)
+        if (plan.type === "resize") {
+            for (var i = 0; i < plan.rects.length; i++) {
+                var item = plan.rects[i]
+                var ta = Logic.assignmentOf(assignments, item.window)
+                if (!ta) continue
+                ta.rect = { x: item.rect.x, y: item.rect.y,
+                    width: item.rect.width, height: item.rect.height }
+                ta.resized = true
+                writeSnapGeometry(item.window, item.rect)
+            }
+            assignments = assignments.slice()
+        }
+        if (plan.limited) {
+            showLimitHint(plan, w, area)
+        } else {
+            clearLimitHint()
+        }
+        log("resize key " + direction + " " + step + "px: " + plan.type
+            + (plan.limited ? " (limited)" : "") + " " + w.caption)
+    }
+
+    // ------------------------------------------------------------------
     // UI FSM entry point
     // ------------------------------------------------------------------
     function handleShortcut() {
@@ -1297,6 +1430,9 @@ PlasmaCore.Dialog {
             break
         case "transition":
             onTransition(payload.direction)
+            break
+        case "resizeKey":
+            onResizeKey(payload.direction)
             break
         case "hoverTick":
             onHoverTick()
@@ -1482,6 +1618,104 @@ PlasmaCore.Dialog {
             }
         }
 
+        // Limit hint (section 6.5): input-transparent overlay with a red edge
+        // over the clipping border (and the limiting neighbour when its
+        // minFrame caps the step) plus a short message. Independent from the
+        // UI FSM; auto-hides after ~600 ms.
+        // Reuse an identical hint to avoid rebuilding the overlay every drag
+        // tick while restarting the auto-hide timer.
+        QuickWindow.Window {
+            id: limitHintOverlay
+            title: "[dinamic-win11-tiling] limit-hint"
+            flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+            color: "transparent"
+            transientParent: null
+            visible: root.limitHintVisible
+            readonly property var hint: root.limitHint
+            readonly property var hintArea: hint ? hint.area : { x: 0, y: 0, width: 1, height: 1 }
+            readonly property int margin: 4
+            readonly property int ox: hintArea.x - margin
+            readonly property int oy: hintArea.y - margin
+            x: ox
+            y: oy
+            width: Math.max(1, hintArea.width + 2 * margin)
+            height: Math.max(1, hintArea.height + 2 * margin)
+
+            Repeater {
+                model: limitHintOverlay.hint ? limitHintOverlay.hint.entries : []
+
+                Item {
+                    id: hintEntry
+                    required property var modelData
+                    readonly property var focusRect: modelData.rect
+                    readonly property string edge: modelData.edge
+
+                    Rectangle {
+                        color: "#e53935"
+                        radius: 1
+                        x: hintEntry.edge === "left" ? hintEntry.focusRect.x - limitHintOverlay.ox - 1.5
+                            : hintEntry.edge === "right" ? hintEntry.focusRect.x + hintEntry.focusRect.width - limitHintOverlay.ox - 1.5
+                            : hintEntry.focusRect.x - limitHintOverlay.ox
+                        y: hintEntry.edge === "up" ? hintEntry.focusRect.y - limitHintOverlay.oy - 1.5
+                            : hintEntry.edge === "down" ? hintEntry.focusRect.y + hintEntry.focusRect.height - limitHintOverlay.oy - 1.5
+                            : hintEntry.focusRect.y - limitHintOverlay.oy
+                        width: (hintEntry.edge === "left" || hintEntry.edge === "right") ? 3 : hintEntry.focusRect.width
+                        height: (hintEntry.edge === "up" || hintEntry.edge === "down") ? 3 : hintEntry.focusRect.height
+                    }
+
+                    Repeater {
+                        model: hintEntry.modelData.neighbors || []
+
+                        Rectangle {
+                            id: neighborMark
+                            required property var modelData
+                            readonly property var nr: modelData.rect
+                            readonly property string ne: modelData.edge
+                            color: "#e53935"
+                            radius: 1
+                            x: neighborMark.ne === "left" ? neighborMark.nr.x - limitHintOverlay.ox - 1.5
+                                : neighborMark.ne === "right" ? neighborMark.nr.x + neighborMark.nr.width - limitHintOverlay.ox - 1.5
+                                : neighborMark.nr.x - limitHintOverlay.ox
+                            y: neighborMark.ne === "up" ? neighborMark.nr.y - limitHintOverlay.oy - 1.5
+                                : neighborMark.ne === "down" ? neighborMark.nr.y + neighborMark.nr.height - limitHintOverlay.oy - 1.5
+                                : neighborMark.nr.y - limitHintOverlay.oy
+                            width: (neighborMark.ne === "left" || neighborMark.ne === "right") ? 3 : neighborMark.nr.width
+                            height: (neighborMark.ne === "up" || neighborMark.ne === "down") ? 3 : neighborMark.nr.height
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: limitLabel
+                readonly property var entry: limitHintOverlay.hint && limitHintOverlay.hint.entries.length > 0
+                    ? limitHintOverlay.hint.entries[0] : null
+                readonly property var fr: entry ? entry.rect : ({ x: 0, y: 0, width: 0, height: 0 })
+                readonly property string edge: entry ? entry.edge : ""
+                readonly property real rawX: edge === "right"
+                    ? fr.x + fr.width - limitHintOverlay.ox - width - 8
+                    : fr.x - limitHintOverlay.ox + 8
+                readonly property real rawY: edge === "down"
+                    ? fr.y + fr.height - limitHintOverlay.oy - height - 8
+                    : fr.y - limitHintOverlay.oy + 8
+                x: Math.max(4, Math.min(rawX, limitHintOverlay.width - width - 4))
+                y: Math.max(4, Math.min(rawY, limitHintOverlay.height - height - 4))
+                width: limitLabelText.implicitWidth + 16
+                height: limitLabelText.implicitHeight + 8
+                radius: 4
+                color: Qt.rgba(0.9, 0.22, 0.21, 0.94)
+
+                Text {
+                    id: limitLabelText
+                    anchors.centerIn: parent
+                    text: limitHintOverlay.hint ? limitHintOverlay.hint.message : ""
+                    color: "white"
+                    font.pixelSize: 12
+                    font.bold: true
+                }
+            }
+        }
+
         // Snap Assist / gaps menu: one lit zone per empty zone; a click on
         // a zone (outside the cards) dismisses the assist.
         Instantiator {
@@ -1607,6 +1841,20 @@ PlasmaCore.Dialog {
             }
         }
 
+        // Super+Shift+arrow: tiling resize with adjacent windows (section 6.5).
+        Instantiator {
+            active: true
+            model: root.resizeKeys
+
+            delegate: ShortcutHandler {
+                required property var modelData
+                name: "Dinamic Win11 Tiling: Resize window " + modelData.label
+                text: name
+                sequence: modelData.seq
+                onActivated: root.dispatch("resizeKey", { direction: modelData.key })
+            }
+        }
+
         // Picker keys, registered only while the picker is open.
         Instantiator {
             active: root.pickerVisible
@@ -1690,6 +1938,13 @@ PlasmaCore.Dialog {
             interval: 200
             repeat: false
             onTriggered: root.refreshAssist()
+        }
+
+        Timer {
+            id: limitHintTimer
+            interval: 600
+            repeat: false
+            onTriggered: root.clearLimitHint()
         }
 
         Timer {

@@ -17,6 +17,7 @@ const exported = [
     "zoneOccupied", "emptyZones", "occupiesAnyZone", "isReservedMinimized",
     "postSnapDecision", "normalizeSlot", "assignmentOf", "minFrameOf",
     "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
+    "slotState", "layoutZoneForSlot", "planTransition",
     "clampNumber", "boolValue"
 ];
 
@@ -459,6 +460,169 @@ test("postSnapDecision picks KRunner alone, gaps menu with more windows, never w
     // The snapped window is counted even if the caller omits it from the list.
     assert.equal(Logic.postSnapDecision(W, [win(X, { desktopId: "d2" })], empty, base, true), "finder");
     assert.equal(Logic.postSnapDecision(W, [], empty, base, true), "finder");
+});
+
+test("slotState and layoutZoneForSlot map canonical slots to states and layouts", () => {
+    assert.equal(Logic.slotState(Logic.slotOf(0, "left")), "LEFT");
+    assert.equal(Logic.slotState(Logic.slotOf(0, "right")), "RIGHT");
+    assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf("rows"), "top")), "TOP");
+    assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf("rows"), "bottom")), "BOTTOM");
+    for (const [layout, zone, state] of [
+        ["quarters", "topLeft", "TL"], ["quarters", "topRight", "TR"],
+        ["quarters", "bottomLeft", "BL"], ["quarters", "bottomRight", "BR"]
+    ]) {
+        assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf(layout), zone)), state);
+    }
+    // Non-basic slots (only through the action bar) have no basic state.
+    for (const [layout, zone] of [["thirds", "left"], ["focus", "center"], ["leftWide", "left"]]) {
+        assert.equal(Logic.slotState(Logic.slotOf(Logic.layoutIndexOf(layout), zone)), null);
+    }
+    assert.equal(Logic.slotState("0,0,0,0"), null);
+
+    assert.deepEqual(Logic.layoutZoneForSlot(Logic.slotAt(0, 0, 6, 12)),
+        { layout: Logic.layoutIndexOf("halves"), zone: "left" });
+    assert.deepEqual(Logic.layoutZoneForSlot(Logic.slotAt(6, 0, 6, 6)),
+        { layout: Logic.layoutIndexOf("quarters"), zone: "topRight" });
+    assert.deepEqual(Logic.layoutZoneForSlot(Logic.slotAt(0, 0, 12, 6)),
+        { layout: Logic.layoutIndexOf("rows"), zone: "top" });
+    assert.equal(Logic.layoutZoneForSlot(null), null);
+});
+
+const transitionTable = {
+    FLOATING:  { left: "Lhalf", right: "Rhalf", up: "@MAXIMIZED", down: "@MINIMIZED" },
+    MAXIMIZED: { left: "Lhalf", right: "Rhalf", up: "Top", down: "@FLOATING" },
+    LEFT:      { left: null, right: "Rhalf", up: "TL", down: "BL" },
+    RIGHT:     { left: "Lhalf", right: null, up: "TR", down: "BR" },
+    TOP:       { left: "TL", right: "TR", up: "@MAXIMIZED", down: "Bottom" },
+    BOTTOM:    { left: "BL", right: "BR", up: "Top", down: "@FLOATING" },
+    TL:        { left: "Lhalf", right: "TR", up: "Top", down: "BL" },
+    TR:        { left: "TL", right: "Rhalf", up: "Top", down: "BR" },
+    BL:        { left: "Lhalf", right: "BR", up: "TL", down: "Bottom" },
+    BR:        { left: "BL", right: "Rhalf", up: "TR", down: "Bottom" },
+    CUSTOM:    { left: null, right: null, up: "@MAXIMIZED", down: "@FLOATING" }
+};
+const stateSlotId = {
+    LEFT: "Lhalf", RIGHT: "Rhalf", TOP: "Top", BOTTOM: "Bottom",
+    TL: "TL", TR: "TR", BL: "BL", BR: "BR"
+};
+
+test("the directional transition table matches section 6.1 for every state and direction", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" };
+    for (const [state, row] of Object.entries(transitionTable)) {
+        for (const dir of ["left", "right", "up", "down"]) {
+            const expected = row[dir];
+            const label = `${state} ${dir}`;
+            if (state === "FLOATING") {
+                // No assignment: floating transitions.
+                const plan = Logic.planTransition([], W, dir, state, null, a, 0);
+                if (expected === "@MAXIMIZED") assert.equal(plan.type, "maximize", label);
+                else if (expected === "@MINIMIZED") assert.equal(plan.type, "minimize", label);
+                else assert.equal(plan.moves[0].slot.id, expected, label);
+                continue;
+            }
+            let list;
+            if (state === "MAXIMIZED") {
+                const suspended = assignment(W, "Lhalf", { suspended: true, lastSlot: Logic.slotAt(0, 0, 6, 12) });
+                list = [suspended];
+            } else if (state === "CUSTOM") {
+                list = [assignment(W, "Lthird")];
+            } else {
+                list = [assignment(W, stateSlotId[state])];
+            }
+            const plan = Logic.planTransition(list, W, dir, state, null, a, 0);
+            if (expected === null) {
+                assert.equal(plan.type, "noop", label);
+                assert.equal(plan.reason, "noTransition", label);
+            } else if (expected === "@MAXIMIZED") {
+                assert.equal(plan.type, "maximize", label);
+            } else if (expected === "@FLOATING") {
+                assert.equal(plan.type, "unsnap", label);
+            } else {
+                assert.equal(plan.type, "assign", label);
+                assert.equal(plan.moves[0].slot.id, expected, label);
+                assert.equal(plan.targetSlot.id, expected, label);
+                assert.equal(plan.from, state, label);
+            }
+        }
+    }
+    // Unknown direction or state.
+    assert.deepEqual(Logic.planTransition([], W, "sideways", "FLOATING", null, a, 0),
+        { type: "noop", reason: "direction" });
+    assert.deepEqual(Logic.planTransition([], W, "left", "NOPE", null, a, 0),
+        { type: "noop", reason: "state" });
+    // A minimized reservation is not transitionable.
+    const reserved = assignment(W, "Lhalf", { reservedMinimized: true });
+    assert.deepEqual(Logic.planTransition([reserved], W, "right", null, null, a, 0),
+        { type: "noop", reason: "minimized" });
+    // State is derived from the assignment when omitted; slot objects work too.
+    const inTR = assignment(W, "TR");
+    assert.equal(Logic.planTransition([inTR], W, "down", null, null, a, 0).moves[0].slot.id, "BR");
+    assert.equal(Logic.planTransition([inTR], W, "down", inTR.slot, null, a, 0).moves[0].slot.id, "BR");
+    assert.equal(Logic.planTransition([], W, "down", null, null, a, 0).type, "minimize");
+});
+
+test("transitions swap 1-to-1 by default on an occupied destination (TR <-> BR)", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const w = assignment(W, "TR", { restoreRect: { x: 1, y: 2, width: 300, height: 200 } });
+    const x = assignment(X, "BR");
+    const down = Logic.planTransition([w, x], W, "down", null, null, a, 0);
+    assert.equal(down.type, "swap");
+    assert.deepEqual(down.moves.map((m) => [m.window.name, m.slot.id]), [["W", "BR"], ["X", "TR"]]);
+    assert.equal(w.restoreRect.x, 1);
+    assert.equal(w.slot.id, "TR");
+    const up = Logic.planTransition([x, w], X, "up", null, null, a, 0);
+    assert.equal(up.type, "swap");
+    assert.deepEqual(up.moves.map((m) => [m.window.name, m.slot.id]), [["X", "TR"], ["W", "BR"]]);
+});
+
+test("transitions perform the 1-to-N block swap and fall back to evict", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    const w = assignment(W, "Lhalf");
+    const tr = assignment(X, "TR");
+    const br = assignment(Y, "BR");
+    const plan = Logic.planTransition([w, tr, br], W, "right", null, null, a, 0);
+    assert.equal(plan.type, "blockSwap");
+    assert.deepEqual(plan.moves.map((m) => [m.window.name, m.slot.id]),
+        [["W", "Rhalf"], ["X", "TL"], ["Y", "BL"]]);
+
+    const w2 = assignment(W, "Rhalf");
+    const tl = assignment(X, "TL");
+    const bl = assignment(Y, "BL");
+    const back = Logic.planTransition([w2, tl, bl], W, "left", null, null, a, 0);
+    assert.equal(back.type, "blockSwap");
+    assert.deepEqual(back.moves.map((m) => [m.window.name, m.slot.id]),
+        [["W", "Lhalf"], ["X", "TR"], ["Y", "BR"]]);
+
+    // A resized occupant prevents the block swap: R4 fallback evicts.
+    const brResized = assignment(Y, "BR", { resized: true, rect: { x: 970, y: 540, width: 900, height: 500 } });
+    const ev = Logic.planTransition([assignment(W, "Lhalf"), assignment(X, "TR"), brResized],
+        W, "right", null, null, a, 0);
+    assert.equal(ev.type, "evict");
+    assert.equal(ev.evicted.length, 2);
+});
+
+test("transitions from MAXIMIZED snap or restore and evict occupied targets", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const suspended = assignment(W, "Lhalf", { suspended: true, lastSlot: Logic.slotAt(0, 0, 6, 12) });
+    const right = Logic.planTransition([suspended], W, "right", "MAXIMIZED", null, a, 0);
+    assert.equal(right.type, "assign");
+    assert.equal(right.previous, suspended);
+    const down = Logic.planTransition([suspended], W, "down", "MAXIMIZED", null, a, 0);
+    assert.deepEqual(down, { type: "unsnap", window: W, from: "MAXIMIZED" });
+
+    // Occupied destination from MAXIMIZED: no S0 swap, R4 evict.
+    const x = assignment(X, "Rhalf");
+    const occupied = Logic.planTransition([suspended, x], W, "right", "MAXIMIZED", null, a, 0);
+    assert.equal(occupied.type, "evict");
+    assert.deepEqual(occupied.evicted, [x]);
+    // A maximized floating window (no assignment) snaps as a fresh assign.
+    const fresh = Logic.planTransition([], W, "left", "MAXIMIZED", null, a, 0);
+    assert.equal(fresh.type, "assign");
+    assert.equal(fresh.moves[0].slot.id, "Lhalf");
 });
 
 test("clampNumber and boolValue coerce config values safely", () => {

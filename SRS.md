@@ -353,13 +353,17 @@ stateDiagram-v2
     TOP --> TL
     TOP --> TR
     TOP --> MAXIMIZED
+    TOP --> BOTTOM
 
     BOTTOM --> BL
     BOTTOM --> BR
+    BOTTOM --> TOP
     BOTTOM --> FLOATING
 
     TL --> TOP
     TL --> LEFT
+    TL --> TR
+    TL --> BL
 
     LEFT --> TL
     LEFT --> BL
@@ -367,9 +371,13 @@ stateDiagram-v2
 
     BL --> BOTTOM
     BL --> LEFT
+    BL --> TL
+    BL --> BR
 
     TR --> TOP
     TR --> RIGHT
+    TR --> TL
+    TR --> BR
 
     RIGHT --> TR
     RIGHT --> BR
@@ -377,6 +385,8 @@ stateDiagram-v2
 
     BR --> BOTTOM
     BR --> RIGHT
+    BR --> TR
+    BR --> BL
 
     FLOATING --> FULLSCREEN: fullscreen
     MAXIMIZED --> FULLSCREEN: fullscreen
@@ -395,30 +405,48 @@ stateDiagram-v2
 
 ### 6.1 Transiciones directas
 
-| Desde | Hacia |
-|---|---|
-| `FLOATING` | `LEFT`, `RIGHT`, `MAXIMIZED`, `MINIMIZED` |
-| `MAXIMIZED` | `TOP`, `LEFT`, `RIGHT` (+ `FLOATING` por restaurar) |
-| `TOP` | `TL`, `TR`, `MAXIMIZED` |
-| `BOTTOM` | `BL`, `BR`, `FLOATING` |
-| `TL` | `TOP`, `LEFT` |
-| `LEFT` | `TL`, `BL`, `RIGHT` |
-| `BL` | `BOTTOM`, `LEFT` |
-| `TR` | `TOP`, `RIGHT` |
-| `RIGHT` | `TR`, `BR`, `LEFT` |
-| `BR` | `BOTTOM`, `RIGHT` |
+`Super+flecha` ejecuta la transición directa desde el estado de la ventana
+enfocada. La flecha indica la dirección: `←` izquierda, `→` derecha, `↑`
+arriba y `↓` abajo. La tabla es direccional por estado:
 
-> **Nota (2026-12-19):** la tabla anterior lista `TR → TOP, RIGHT` sin
-> `Super+↓`, mientras que §6.4/§12 describen `Super+↓` en `TR` como
-> intercambio `TR ↔ BR`. La discrepancia queda anotada en §12 para resolverla
-> antes de implementar las transiciones; no afecta al corte UI actual, que
-> difiere el FSM de ventana.
+| Estado | `←` | `→` | `↑` | `↓` |
+|---|---|---|---|---|
+| `FLOATING` | `LEFT` | `RIGHT` | `MAXIMIZED` | `MINIMIZED` |
+| `MAXIMIZED` | `LEFT` | `RIGHT` | `TOP` | `FLOATING` (restaurar) |
+| `LEFT` | — | `RIGHT` | `TL` | `BL` |
+| `RIGHT` | `LEFT` | — | `TR` | `BR` |
+| `TOP` | `TL` | `TR` | `MAXIMIZED` | `BOTTOM` |
+| `BOTTOM` | `BL` | `BR` | `TOP` | `FLOATING` (desacoplar) |
+| `TL` | `LEFT` | `TR` | `TOP` | `BL` |
+| `TR` | `TL` | `RIGHT` | `TOP` | `BR` |
+| `BL` | `LEFT` | `BR` | `TL` | `BOTTOM` |
+| `BR` | `BL` | `RIGHT` | `TR` | `BOTTOM` |
+| ranura no básica (§6.2) | — | — | `MAXIMIZED` | `FLOATING` (desacoplar) |
+
+- `—` es `no-op`: la combinación no tiene transición y no cambia nada.
+- Las celdas `MAXIMIZED`, `FLOATING` y `MINIMIZED` son acciones de estado
+  (maximizar, restaurar/desacoplar o minimizar) y no snaps a una ranura.
+- `FLOATING` cubre las transiciones del diagrama §6 mediante `Super+flecha`:
+  `LEFT`/`RIGHT` son snaps a las mitades, `↑` maximiza y `↓` minimiza.
+- Las 12 ranuras no básicas (§6.2) solo tienen las salidas globales:
+  `Super+↑` maximiza y `Super+↓` desacopla a `FLOATING` (R6).
+- Destino de ranura ocupado: se resuelve con el swap 1-a-1 o de bloque y el
+  fallback R4 por defecto (§6.4/R15), nunca con un modificador adicional.
+
+> **Nota (2026-12-19, resuelta):** la tabla anterior listaba `TR → TOP, RIGHT`
+> sin `Super+↓` y `TL → TOP, LEFT` sin `Super+→`, mientras que el ejemplo
+> canónico de §6.4 usaba `Super+↓` en `TR` como intercambio `TR ↔ BR`. La
+> pregunta §12.1 se resolvió completando el grafo con las flechas faltantes
+> entre cuadrantes y mitades; el ejemplo de §6.4 es ahora la regla general de
+> destino ocupado. Ver §11 y §12.
 
 **Disparadores de retorno a `FLOATING` (confirmado):**
 
 - `MAXIMIZED → FLOATING`: `Super+↓` (transición del script) y los métodos
   tradicionales nativos de KWin (doble clic en la barra de título, botón
-  restaurar, arrastrar la ventana, atajos nativos de restaurar).
+  restaurar, arrastrar la ventana, atajos nativos de restaurar). Si la ventana
+  tenía una asignación suspendida, `Super+↓` la retira y restaura su
+  `restoreRect` (R6).
 - `MINIMIZED → FLOATING` y `FULLSCREEN → FLOATING`: solo los métodos
   tradicionales nativos de KWin (barra de tareas, Alt+Tab, botón o atajo nativo
   correspondiente); el script no añade atajos propios para estas dos salidas.
@@ -464,7 +492,9 @@ ejecuta con la **misma tecla de transición**, sin modificador adicional
   evicta) y es simétrico.
 - **Ejemplo canónico:** con `W` en `TR` (enfocada) y `X` en `BR`, `Super+↓`
   intercambia `TR` y `BR` en lugar de cambiar a `RIGHT`; `Super+↑` desde `BR`
-  hace el intercambio inverso.
+  hace el intercambio inverso. El grafo completado de §6.1 incluye
+  `TR ↓ → BR` y `BR ↑ → TR` como transiciones normales, por lo que este
+  ejemplo no es una excepción: es la regla general de destino ocupado.
 - **Cobertura:** aplica a todos los pares de zonas adyacentes o relacionadas
   por el flujo de transiciones que puedan estar ocupadas simultáneamente
   (`TR ↔ BR`, `TL ↔ BL`, `TL ↔ TR`, `BL ↔ BR`, `LEFT ↔ RIGHT`,
@@ -805,7 +835,7 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### 9.2 `contents/code/logic.js` (implementado parcialmente)
 
-**Implementado (2026-12-19):**
+**Implementado (corte UI, 2026-12-19):**
 
 - Catálogo geométrico y 20 ranuras canónicas: `slotOf`, `slotAt`, `slotRect`,
   `slotsOverlap`, `slotContains`, `sameSlot`, `slotKey`, `slotArea`.
@@ -822,23 +852,43 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   acopla a su última ranura: es un `assign` y cuenta como primer acople.
 - Coerción de configuración: `clampNumber`, `boolValue`.
 
-**Pendiente (diferido al siguiente corte):**
+**Implementado (segundo corte, 2026-12-19):**
 
-- Transiciones directas del FSM de ventana (sección 6.1), transiciones
-  globales de barra de acción/fullscreen y resolución de intercambios 1-a-1:
-  `planTransition(state, direction, assignments)` (o equivalente). El swap de
-  bloque 1 ↔ N ya tiene su función pura `planGroupSwap`.
-- `planResize(assignments, focusedWindow, direction, resizeStep, minFrame)`
-  puro: devuelve `noop` o los nuevos `rect` para el foco y todas las ventanas
-  adyacentes afectadas, con delta recortado a mínimos, área útil y huecos.
-  Debe aceptar tanto `delta = resizeStep` (teclado) como `delta` variable del
-  arrastre del ratón y soportar dos ejes simultáneos (esquinas). Incluye
-  metadatos de recorte para la UI (`requested`, `applied`, `limited`,
-  `reason: 'screen' | 'minFrame' | 'gap'`, `edge`, ventanas limitantes) que
-  alimentan la señalización de límite de la sección 6.5.
-- `planMouseResize(snapshot, focusedWindow, edges, delta, minFrame)` o
-  reutilizar `planResize` con snapshot: calcula rects nuevos para foco y
-  vecinos durante `Super` + clic y arrastrar en modo resize (sección 6.6).
+- Transiciones directas (`§6.1`, `§6.4`, R15):
+  - `slotState(slot)` devuelve el estado básico (`LEFT`, `RIGHT`, `TOP`,
+    `BOTTOM`, `TL`, `TR`, `BL`, `BR`) de una ranura canónica, o `null` para las
+    12 ranuras no básicas.
+  - `planTransition(assignments, focusedWindow, direction, state, minFrame,
+    area, gap)` aplica la tabla direccional de §6.1. `direction` es
+    `'left'|'right'|'up'|'down'` y `state` es el estado de la ventana enfocada
+    (`slotState(...)`, `'MAXIMIZED'`, `'FLOATING'`, `'CUSTOM'` o `null` para
+    derivarlo de la asignación). Devuelve:
+    - `{type: 'maximize'|'minimize'|'unsnap', window}` para las celdas de
+      acción;
+    - `{type: 'noop', reason}` (`floating`, `minimized`, `noTransition`,
+      `direction`, `sameSlot`) o el resultado de `planSnap` (`reject`,
+      `assign`, `swap`, `blockSwap`, `evict`) anotado con `from` y
+      `targetSlot` cuando la celda apunta a una ranura.
+  - `layoutZoneForSlot(slot)` devuelve `{layout, zone}` del primer layout que
+    contiene la ranura (para reutilizar `applySnap`).
+  - `assignmentRect(assignment, area, gap)` devuelve el `rect` efectivo de una
+    asignación (`rect` si `resized`, si no `slotRect`).
+- Redimensionado con adyacentes (`§6.5`, `§6.6`, R16/R17):
+  - `planResize(assignments, focusedWindow, deltas, minFrame, area, gap)`
+    puro. `deltas` es `{left?, right?, up?, down?}` en píxeles con signo
+    (positivo = el foco crece por ese borde; negativo = encoge; un esquina
+    combina dos ejes). Soporta teclado (`delta = resizeStep`) y ratón (delta
+    variable desde el snapshot). Devuelve:
+    - `type: 'resize' | 'noop'`;
+    - `rects: [{window, rect}]` con el foco y las ventanas adyacentes
+      modificadas (solo si `resize`);
+    - `focusedRect`;
+    - `requested` / `applied` por borde;
+    - `limited: bool` y `reasons: [{edge, reason: 'screen'|'minFrame'|'gap',
+      windows: []}]` con el borde limitante y las ventanas implicadas.
+  - El redimensionado con ratón reutiliza `planResize` con un snapshot de los
+    rects efectivos al iniciar el gesto (§6.6); no requiere una función pura
+    adicional.
 
 ### 9.3 Componentes
 
@@ -987,6 +1037,16 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   señalización transitoria de límite: resaltado rojo del borde limitante y
   mensaje breve («Límite de pantalla», «Tamaño mínimo», «Separación mínima»)
   en teclado y ratón, como overlay interno no enfocable que no altera el FSM.
+- **Pregunta §12.1 resuelta (2026-12-19) — grafo de transiciones completo:**
+  se añaden a §6.1 y al diagrama §6 las flechas que faltaban para hacer el
+  grafo simétrico: `TR ↔ BR`, `TR ↔ TL`, `TL ↔ BL`, `TL ↔ TR`, `BL ↔ BR`,
+  `BL ↔ TL`, `BR ↔ BL`, `BR ↔ TR`, y `TOP ↔ BOTTOM` (`↓`/`↑`), además de
+  explicitar `FLOATING` por `Super+flecha` (`←→` mitades, `↑` maximizar, `↓`
+  minimizar). La tabla de §6.1 pasa a ser direccional por estado. El swap
+  `TR ↔ BR` de §6.4 deja de ser una excepción y aplica la regla general de
+  destino ocupado. `MAXIMIZED ↓` y `BOTTOM ↓` restauran/desacoplan a
+  `FLOATING`; en `MAXIMIZED` con asignación suspendida se retira la asignación
+  y se restaura `restoreRect`.
 
 - **Implementación del corte UI (2026-12-19):** el FSM de UI usa un único
   `uiState` y `dispatch(event, payload)`; KRunner se invoca con `DBusCall`
@@ -1026,14 +1086,14 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 6. **Resuelta (sí):** SRS validado antes de implementar `main.qml`.
 7. **Resuelta:** remoto `origin` y `gh` autenticado configurados; pendiente
    publicar cada rama y abrir su Pull Request hacia `develop`.
+8. **Resuelta (2026-12-19) — discrepancia `TR ↔ BR`:** se completa el grafo de
+   transiciones directas (§6.1, diagrama §6 y §11) añadiendo las flechas que
+   faltaban entre cuadrantes y mitades (`TR ↓ → BR`, `BR ↑ → TR`, `TR ← → TL`,
+   `TL → → TR`, `TL ↓ → BL`, `BL ↑ → TL`, `BL → → BR`, `BR ← → BL`,
+   `TOP ↓ → BOTTOM`, `BOTTOM ↑ → TOP`) y documentando `FLOATING` por
+   `Super+flecha`. El ejemplo canónico `TR ↔ BR` de §6.4 es la regla general
+   de destino ocupado, no una excepción de swap.
 
 ### Pendientes
 
-1. **Discrepancia de transiciones `TR ↔ BR` (a confirmar antes de implementar
-   el FSM de ventana):** la tabla de §6.1 (y el diagrama de §6) lista
-   `TR → TOP, RIGHT` sin `Super+↓`, mientras que el ejemplo canónico de §6.4
-   indica que `Super+↓` desde `TR` intercambia `TR ↔ BR` (y `Super+↑` desde
-   `BR` deshace el intercambio) en lugar de ir a `RIGHT`. Hay que decidir si
-   se añaden `TR ↔ BR`/`BR ↔ TR` a §6.1 y al diagrama con prioridad de swap o
-   si se ajusta el ejemplo de §6.4. No afecta al corte UI actual, que difiere
-   las transiciones.
+Ninguna. No hay preguntas abiertas que bloqueen la implementación.

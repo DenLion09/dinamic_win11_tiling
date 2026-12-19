@@ -682,6 +682,151 @@ function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
 }
 
 // --------------------------------------------------------------------------
+// Window transitions (section 6.1 / 6.4, R15)
+// --------------------------------------------------------------------------
+//
+// Directional graph for Super+arrow. Keys are the basic window states; the
+// values are the target slot id, an "@ACTION" marker (maximize / minimize /
+// unsnap) or null for a no-op. The graph is symmetric between adjacent
+// quadrants/halves so TR <-> BR and every other pair follow the same rule:
+// an occupied slot destination is resolved by planSnap's default swap.
+
+var STATE_BY_SLOT_ID = {
+    Lhalf: "LEFT",
+    Rhalf: "RIGHT",
+    Top: "TOP",
+    Bottom: "BOTTOM",
+    TL: "TL", TR: "TR", BL: "BL", BR: "BR"
+};
+
+var TRANSITIONS = {
+    FLOATING:  { left: "Lhalf", right: "Rhalf", up: "@MAXIMIZED", down: "@MINIMIZED" },
+    MAXIMIZED: { left: "Lhalf", right: "Rhalf", up: "Top",       down: "@FLOATING" },
+    LEFT:      { left: null,    right: "Rhalf", up: "TL",        down: "BL" },
+    RIGHT:     { left: "Lhalf", right: null,    up: "TR",        down: "BR" },
+    TOP:       { left: "TL",    right: "TR",    up: "@MAXIMIZED", down: "Bottom" },
+    BOTTOM:    { left: "BL",    right: "BR",    up: "Top",       down: "@FLOATING" },
+    TL:        { left: "Lhalf", right: "TR",    up: "Top",       down: "BL" },
+    TR:        { left: "TL",    right: "Rhalf", up: "Top",       down: "BR" },
+    BL:        { left: "Lhalf", right: "BR",    up: "TL",        down: "Bottom" },
+    BR:        { left: "BL",    right: "Rhalf", up: "TR",        down: "Bottom" },
+    CUSTOM:    { left: null,    right: null,    up: "@MAXIMIZED", down: "@FLOATING" }
+};
+
+var DIRECTION_ALIASES = {
+    left: "left", right: "right", up: "up", top: "up", down: "down", bottom: "down"
+};
+
+function normalizeDirection(direction) {
+    return DIRECTION_ALIASES[String(direction || "").toLowerCase()] || null;
+}
+
+function slotById(id) {
+    for (var i = 0; i < SLOTS.length; i++) {
+        if (SLOTS[i].id === id) {
+            return SLOTS[i];
+        }
+    }
+    return null;
+}
+
+// Basic FSM state of a canonical slot, or null for the 12 non-basic slots
+// (accessible only through the action bar, section 6.2).
+function slotState(slot) {
+    var s = normalizeSlot(slot);
+    return s ? (STATE_BY_SLOT_ID[s.id] || null) : null;
+}
+
+// First layout/zone that normalises to `slot`; lets the UI reuse applySnap.
+function layoutZoneForSlot(slot) {
+    var target = normalizeSlot(slot);
+    if (!target) {
+        return null;
+    }
+    for (var li = 0; li < LAYOUTS.length; li++) {
+        var zones = LAYOUTS[li].zones;
+        for (var zi = 0; zi < zones.length; zi++) {
+            var s = slotOf(li, zones[zi].id);
+            if (s && sameSlot(s, target)) {
+                return { layout: li, zone: zones[zi].id };
+            }
+        }
+    }
+    return null;
+}
+
+// Plan a Super+arrow transition (sections 6.1 / 6.4, R15). `state` is the
+// focused window's state ("FLOATING", "MAXIMIZED", a basic zone state,
+// "CUSTOM" for a non-basic slot, or null/undefined to derive it from its
+// assignment). Returns:
+//   { type: "maximize" | "minimize" | "unsnap", window, from }
+//   { type: "noop", reason: "direction" | "minimized" | "state" | "noTransition" }
+//   or the result of planSnap (reject/noop/assign/swap/blockSwap/evict) with
+//   `from` and `targetSlot` attached when the transition targets a slot.
+// The occupied destination follows planSnap's default swap / block swap /
+// R4 fallback: no extra modifier is ever needed.
+function planTransition(assignments, focusedWindow, direction, state, minFrame, area, gap) {
+    var dir = normalizeDirection(direction);
+    if (!dir) {
+        return { type: "noop", reason: "direction" };
+    }
+    var list = assignments || [];
+    var mine = assignmentOf(list, focusedWindow);
+    var current = state;
+    if (current === undefined || current === null || current === "") {
+        if (!mine) {
+            current = "FLOATING";
+        } else if (mine.reservedMinimized) {
+            return { type: "noop", reason: "minimized" };
+        } else if (mine.suspended) {
+            current = "MAXIMIZED";
+        } else {
+            current = slotState(mine.slot) || "CUSTOM";
+        }
+    }
+    var row = TRANSITIONS[current];
+    if (!row) {
+        var derived = slotState(current);
+        if (!derived) {
+            return { type: "noop", reason: "state" };
+        }
+        current = derived;
+        row = TRANSITIONS[current];
+    }
+    if (current === "FLOATING" && mine && !mine.suspended && !mine.reservedMinimized) {
+        // The caller said FLOATING but the window has a live assignment.
+        current = slotState(mine.slot) || "CUSTOM";
+        row = TRANSITIONS[current];
+    }
+    if (current === "MAXIMIZED" && mine && !mine.suspended && !mine.reservedMinimized) {
+        // A non-suspended assignment means the window is really zoned.
+        current = slotState(mine.slot) || "CUSTOM";
+        row = TRANSITIONS[current];
+    }
+    var target = row[dir];
+    if (!target) {
+        return { type: "noop", reason: "noTransition", from: current };
+    }
+    if (target === "@MAXIMIZED") {
+        return { type: "maximize", window: focusedWindow, from: current };
+    }
+    if (target === "@MINIMIZED") {
+        return { type: "minimize", window: focusedWindow, from: current };
+    }
+    if (target === "@FLOATING") {
+        return { type: "unsnap", window: focusedWindow, from: current };
+    }
+    var targetSlot = slotById(target);
+    if (!targetSlot) {
+        return { type: "noop", reason: "state", from: current };
+    }
+    var plan = planSnap(list, focusedWindow, targetSlot, minFrame, area, gap);
+    plan.from = current;
+    plan.targetSlot = targetSlot;
+    return plan;
+}
+
+// --------------------------------------------------------------------------
 // Config coercion
 // --------------------------------------------------------------------------
 

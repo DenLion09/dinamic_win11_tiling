@@ -90,6 +90,14 @@ PlasmaCore.Dialog {
         { key: "7", seq: "7" }
     ]
 
+    // Super+arrow directional transitions (section 6.1).
+    readonly property var transitionKeys: [
+        { key: "left",  seq: "Meta+Left",  label: "←" },
+        { key: "right", seq: "Meta+Right", label: "→" },
+        { key: "up",    seq: "Meta+Up",    label: "↑" },
+        { key: "down",  seq: "Meta+Down",  label: "↓" }
+    ]
+
     // ------------------------------------------------------------------
     // UI FSM state
     // ------------------------------------------------------------------
@@ -1193,6 +1201,69 @@ PlasmaCore.Dialog {
     }
 
     // ------------------------------------------------------------------
+    // Window transitions: Super+arrow (sections 6.1 / 6.4, R15)
+    // ------------------------------------------------------------------
+    function onTransition(direction) {
+        var w = Workspace.activeWindow
+        if (!w || w.deleted || !w.normalWindow || w.pid === -1 || !w.resizeable) return
+        if (w.minimized || w.fullScreen) return
+        if (dragVisible) return
+        if (pickerVisible) closePicker()
+        if (assistOpen) closeAssist()
+        if (uiState === "POST_SNAP") {
+            settleTimer.stop()
+            lastSnap = null
+            uiState = "IDLE"
+        }
+        if (uiState === "HOVER_PENDING") {
+            hoverWindow = null
+            hoverDwellTimer.stop()
+            uiState = "IDLE"
+        }
+        pruneAssignments()
+        var a = Logic.assignmentOf(assignments, w)
+        var state = w.maximizeMode !== 0 ? "MAXIMIZED"
+            : (a && !a.suspended && !a.reservedMinimized
+                ? (Logic.slotState(a.slot) || "CUSTOM") : "FLOATING")
+        var screen = w.output || Workspace.screens[0]
+        var area = areaForScreen(screen)
+        var mf = function (win, slot) { return root.minFrameSize(win) }
+        var plan = Logic.planTransition(assignments, w, direction, state, mf, area, snapGap)
+        if (plan.type === "maximize") {
+            log("transition " + state + " " + direction + " -> maximize")
+            try { w.setMaximize(true, true) } catch (e) { log("maximize failed: " + e) }
+            return
+        }
+        if (plan.type === "minimize") {
+            log("transition " + state + " " + direction + " -> minimize")
+            try { w.minimized = true } catch (e) { log("minimize failed: " + e) }
+            return
+        }
+        if (plan.type === "unsnap") {
+            if (w.maximizeMode !== 0) {
+                var restore = a ? a.restoreRect : null
+                if (a) removeAssignment(w)
+                try { w.setMaximize(false, false) } catch (e) { log("restore failed: " + e) }
+                if (restore) {
+                    writeSnapGeometry(w, clampRectToArea(restore, area, minFrameSize(w)), 2)
+                }
+            } else if (a) {
+                unsnap(w)
+            }
+            log("transition " + state + " " + direction + " -> floating")
+            return
+        }
+        if (plan.type === "reject" || plan.type === "noop") {
+            log("transition noop " + state + " " + direction + " (" + (plan.reason || plan.type) + ")")
+            return
+        }
+        var lz = plan.targetSlot ? Logic.layoutZoneForSlot(plan.targetSlot) : null
+        if (!lz) return
+        var res = applySnap(w, lz.layout, lz.zone, { activate: true })
+        log("transition " + state + " " + direction + " -> " + plan.type + " (" + res + ")")
+    }
+
+    // ------------------------------------------------------------------
     // UI FSM entry point
     // ------------------------------------------------------------------
     function handleShortcut() {
@@ -1223,6 +1294,9 @@ PlasmaCore.Dialog {
         switch (event) {
         case "shortcut":
             handleShortcut()
+            break
+        case "transition":
+            onTransition(payload.direction)
             break
         case "hoverTick":
             onHoverTick()
@@ -1517,6 +1591,20 @@ PlasmaCore.Dialog {
             text: "Dinamic Win11 Tiling: Show snap layouts"
             sequence: "Meta+Z"
             onActivated: root.dispatch("shortcut")
+        }
+
+        // Super+arrow: directional window transitions (sections 6.1 / 6.4).
+        Instantiator {
+            active: true
+            model: root.transitionKeys
+
+            delegate: ShortcutHandler {
+                required property var modelData
+                name: "Dinamic Win11 Tiling: Move window " + modelData.label
+                text: name
+                sequence: modelData.seq
+                onActivated: root.dispatch("transition", { direction: modelData.key })
+            }
         }
 
         // Picker keys, registered only while the picker is open.

@@ -4,9 +4,16 @@ Registro de requisitos y decisiones de diseño para un script de KWin que
 reproduce el tiling de Windows 11 (Snap Layouts, selector de zonas, Snap
 Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
-- **Estado:** diseño validado por el usuario el 2026-12-19 (todas las
-  preguntas abiertas resueltas). `contents/code/logic.js` está escrito y
-  testeado; `contents/ui/main.qml` queda desbloqueado para implementación.
+- **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
+  implementado: lógica pura en `contents/code/logic.js` (24 tests en verde),
+  overlay de UI en `contents/ui/main.qml` (picker `Meta+Z`, hover sobre
+  maximizar, arrastre a banda superior, aplicación de snap con `planSnap`,
+  Snap Assist/menú de huecos y decisión KRunner), componentes
+  `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y scripts de
+  instalación. Quedan diferidos a otra iteración el FSM de ventana con
+  transiciones/swap (§6.1/§6.4), fullscreen, redimensionado con teclado y
+  ratón (§6.5/§6.6, R16/R17), la señalización `LimitHint` y el ciclo completo
+  R7–R11. Ver §9 y §10.
 - **Fecha:** 2026-12-19
 - **Proyecto:** `dinamic-win11-tiling`
 - **Repositorio:** `~/trabajo/dinamic_win11_tiling`
@@ -45,7 +52,10 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   `window.setMaximize(false, false)`;
   señales `interactiveMoveResizeStarted` / `interactiveMoveResizeFinished`;
   `Workspace.clientArea(KWin.MaximizeArea, ...)`; invocación de atajos con
-  `KGlobalAccel.invokeShortcut`.
+  `KGlobalAccel.invokeShortcut`. En scripts declarativos de KWin 6 no existe
+  el global `callDBus`; las llamadas al bus de sesión se hacen con el tipo
+  QML `DBusCall` de `org.kde.kwin` (verificado invocando
+  `org.kde.krunner /App org.kde.krunner.App display`).
 - Conflictos conocidos:
   - `win11-snap-overlay` usa `Meta+Z`. Mientras ambos scripts estén
     habilitados habrá conflicto de atajo. Confirmado (pregunta 5):
@@ -139,8 +149,9 @@ calcula siempre con `zoneRect` a partir de esas fracciones.
 
 ### 5.1 Estados y transiciones
 
-Un único campo `state` (string) y una función `dispatch(event, payload)`.
-Todos los estados son excluyentes.
+Un único campo de estado (`uiState` en `main.qml`, para no colisionar con
+la propiedad `state` de `Item`) y una función `dispatch(event, payload)`.
+Todos los estados son exclusivos.
 
 ```mermaid
 stateDiagram-v2
@@ -294,8 +305,10 @@ es **KRunner** y «menú de gaps» es el **menú de huecos** (`ASSIST`, sección
 - **Ventana única:** si la ventana acoplada es la única ventana abierta, no hay
   nada que colocar en los huecos. Se abre KRunner para permitir lanzar la
   siguiente aplicación, y la UI vuelve a `IDLE`. La invocación se hace con
-  `callDBus("org.kde.krunner", "/App", "org.kde.krunner.App", "display")` (o
-  `toggleDisplay` si ya está visible). KRunner no es una ventana de usuario
+  el tipo QML `DBusCall` de `org.kde.kwin` sobre
+  `org.kde.krunner` / `/App` / `org.kde.krunner.App` / `display` (o
+  `toggleDisplay` si ya está visible); los scripts declarativos de KWin 6 no
+  exponen `callDBus`. KRunner no es una ventana de usuario
   para el tiling: no cuenta en la ocupación, no es candidata y no altera
   asignaciones ni `lastSnap`.
 - **Hay otras ventanas abiertas:** se abre el menú de huecos (`ASSIST`,
@@ -394,6 +407,12 @@ stateDiagram-v2
 | `TR` | `TOP`, `RIGHT` |
 | `RIGHT` | `TR`, `BR`, `LEFT` |
 | `BR` | `BOTTOM`, `RIGHT` |
+
+> **Nota (2026-12-19):** la tabla anterior lista `TR → TOP, RIGHT` sin
+> `Super+↓`, mientras que §6.4/§12 describen `Super+↓` en `TR` como
+> intercambio `TR ↔ BR`. La discrepancia queda anotada en §12 para resolverla
+> antes de implementar las transiciones; no afecta al corte UI actual, que
+> difiere el FSM de ventana.
 
 **Disparadores de retorno a `FLOATING` (confirmado):**
 
@@ -758,21 +777,24 @@ defecto:
 
 | Clave | Default | Descripción |
 |---|---|---|
-| `snapGap` | `0` | Hueco interior entre zona y borde (px), como Win11 |
+| `snapGap` | `0` | Hueco interior entre zona y borde (px), como Win11; rango 0–32 |
 | `hoverEnabled` | `true` | Hover sobre maximizar abre selector |
-| `hoverDelay` | — | Tiempo de permanencia para abrir por hover |
+| `hoverDelay` | `600` | Tiempo de permanencia para abrir por hover (ms); rango 200–2000 |
 | `dragTopEnabled` | `true` | Arrastrar a banda superior activa selector |
-| `activationDistance` | — | Distancia para la fase de barra completa |
+| `activationDistance` | `150` | Altura de la banda superior; rango 80–400 px |
 | `snapAssist` | `true` | Mostrar menú de huecos (Snap Assist) tras acoplar |
 | `finderOnAlone` | `true` | Abrir buscador de Plasma (KRunner) al primer acople si la ventana es la única abierta del escritorio actual y mismo monitor (sección 5.5 / R18) |
-| `pickerColumns` | — | Columnas del selector |
-| `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); configurable |
-| `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17) |
+| `pickerColumns` | `4` | Columnas del selector; rango 1–7 |
+| `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50; el resize está diferido en este corte |
+| `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17); diferido en este corte |
 | `debugLog` | `false` | Log de depuración |
 
 Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
-`clampNumber` dentro de rangos válidos. `Super+flecha` ejecuta transición/swap;
-`Super+Shift+flecha` ejecuta redimensionado (R16).
+`clampNumber` dentro de rangos válidos. Estos defaults y rangos son los que
+usan `contents/config/main.xml`, `contents/ui/config.ui` y `main.qml`.
+`Super+flecha` ejecuta transición/swap y `Super+Shift+flecha` ejecuta
+redimensionado (R16) según el diseño; ambos flujos quedan diferidos al
+siguiente corte de implementación.
 
 ## 9. Arquitectura prevista
 
@@ -781,63 +803,63 @@ Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
 Lógica pura: catálogo de layouts, geometría, rejilla de tarjetas, banda
 superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
-### 9.2 Funciones puras pendientes en `logic.js`
+### 9.2 `contents/code/logic.js` (implementado parcialmente)
 
-- `slotOf`, `slotRect`, `slotKey`, `slotsOverlap`, `sameSlot`.
+**Implementado (2026-12-19):**
+
+- Catálogo geométrico y 20 ranuras canónicas: `slotOf`, `slotAt`, `slotRect`,
+  `slotsOverlap`, `slotContains`, `sameSlot`, `slotKey`, `slotArea`.
+- Ocupación y decisión tras acoplar: `isReservedMinimized`, `zoneOccupied`,
+  `emptyZones`, `occupiesAnyZone`, `postSnapDecision(snappedWindow, windows,
+  emptyZones, settings, isFirstSnap)` (devuelve `'finder'`, `'gaps'` o
+  `'none'`).
+- Planificación de snap: `normalizeSlot`, `assignmentOf`, `minFrameOf`,
+  `fitsSlot`, `mapSlotInto`, `planGroupSwap` y
+  `planSnap(assignments, window, targetSlot, minFrame, area, gap)`. `planSnap`
+  devuelve `reject` / `noop` / `assign` / `swap` / `blockSwap` / `evict` con
+  `moves`, `evicted` y `displacedReservations`. Una asignación `suspended`
+  (ventana maximizada o en fullscreen) no se trata como `noop` cuando se
+  acopla a su última ranura: es un `assign` y cuenta como primer acople.
+- Coerción de configuración: `clampNumber`, `boolValue`.
+
+**Pendiente (diferido al siguiente corte):**
+
 - Transiciones directas del FSM de ventana (sección 6.1), transiciones
-  globales de barra de acción/fullscreen y resolución de intercambios 1-a-1 y
-  swap de bloque 1 ↔ N (sección 6.4, p. ej.
-  `planTransition(state, direction, assignments)` y
-  `planGroupSwap(assignments, focusedWindow, targetSlot, minFrame)`).
-- `planSnap(assignments, window, targetSlot, minFrame)` puro: devuelve
-  `reject` / `noop` / `assign` / `swap` / `evict` con ventanas y ranuras
-  destino; `swap` es el resultado por defecto cuando procede.
-- `planResize(assignments, focusedWindow, direction, resizeStep, minFrame)` puro:
-  devuelve `noop` o los nuevos `rect` para el foco y todas las ventanas
+  globales de barra de acción/fullscreen y resolución de intercambios 1-a-1:
+  `planTransition(state, direction, assignments)` (o equivalente). El swap de
+  bloque 1 ↔ N ya tiene su función pura `planGroupSwap`.
+- `planResize(assignments, focusedWindow, direction, resizeStep, minFrame)`
+  puro: devuelve `noop` o los nuevos `rect` para el foco y todas las ventanas
   adyacentes afectadas, con delta recortado a mínimos, área útil y huecos.
   Debe aceptar tanto `delta = resizeStep` (teclado) como `delta` variable del
   arrastre del ratón y soportar dos ejes simultáneos (esquinas). Incluye
   metadatos de recorte para la UI (`requested`, `applied`, `limited`,
   `reason: 'screen' | 'minFrame' | 'gap'`, `edge`, ventanas limitantes) que
   alimentan la señalización de límite de la sección 6.5.
-- `planMouseResize(snapshot, focusedWindow, edges, delta, minFrame)` o reutilizar
-  `planResize` con snapshot: calcula rects nuevos para foco y vecinos durante
-  `Super` + clic y arrastrar en modo resize (sección 6.6).
-- `postSnapDecision(snappedWindow, windows, emptyZones, settings,
-  isFirstSnap)` puro: devuelve `'finder'` (ventana única), `'gaps'` (hay más
-  ventanas y huecos) o `'none'`, aplicando solo primer acople, ámbito de
-  escritorio actual y mismo monitor y exclusiones de la sección 5.5.
-- `isReservedMinimized` y exclusión de reservas en la ocupación.
-- Tests nuevos para R1–R18: swap por defecto sin modificador en todos los pares
-  y direcciones (incluido `TR ↔ BR` con `Super+↓/↑` y prioridad sobre `RIGHT`);
-  swap de bloque 1 ↔ N (`LEFT` ↔ `RIGHT` con `TR`+`BR` → `TL`+`BL`, reversible,
-  conservación de `restoreRect`) y fallback R4 si la partición no es limpia, no
-  mapea a ranura canónica o no cumple `minFrame`, excluyendo reservas
-  minimizadas;
-  swap solo si ambas ventanas caben; evict con varias conflictivas, solape
-  parcial o minimizada; rechazo por tamaño mínimo; invalidación de `lastSlot`;
-  ocupación al 85 %; conservación de `restoreRect` en saltos y swaps;
-  redimensionado con `Super+Shift` afectando uno y varios vecinos, sin solapes,
-  con límites de mínimo/área útil y no-op en bordes; metadatos `limited` y
-  `reason` (`screen`/`minFrame`/`gap`) con y sin recorte parcial, y sin aviso
-  cuando el paso cabe completo; resize con ratón desde
-  borde/esquina, vecinos múltiples, cancelación con `Esc`, commit al soltar y
-  no interferencia con el overlay/Snap Assist; decisión tras acoplar: única
-  ventana → KRunner, varias con huecos → menú de huecos con y sin candidatas,
-  sin huecos → `none`, contando solo escritorio actual y mismo monitor, y no
-  disparo en maximizado/fullscreen/minimizado, swap, transición entre zonas,
-  restauración ni resize.
+- `planMouseResize(snapshot, focusedWindow, edges, delta, minFrame)` o
+  reutilizar `planResize` con snapshot: calcula rects nuevos para foco y
+  vecinos durante `Super` + clic y arrastrar en modo resize (sección 6.6).
 
-### 9.3 Componentes pendientes
+### 9.3 Componentes
 
-- `contents/ui/main.qml` (FSM de UI y servicios KWin).
+**Implementado (2026-12-19):**
+
+- `contents/ui/main.qml` (FSM de UI con `uiState`/`dispatch`, picker
+  `Meta+Z`, hover sobre maximizar, arrastre a banda superior, aplicación de
+  snap con `planSnap`, Snap Assist/menú de huecos, decisión KRunner, config y
+  conexiones KWin).
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
-- `contents/ui/LimitHint.qml` (o integrado en `main.qml`): resaltado rojo del
-  borde limitante y mensaje transitorio de límite (sección 6.5).
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
-- `scripts/install.sh` (con `--replace-old` confirmado para deshabilitar
+- `scripts/install.sh` (con `--replace-old` para deshabilitar
   `win11-snap-overlay` sin borrar archivos), `scripts/uninstall.sh`.
 - `README.md`, `LICENSE`.
+
+**Pendiente (diferido al siguiente corte):**
+
+- `contents/ui/LimitHint.qml` (o integrado en `main.qml`): resaltado rojo del
+  borde limitante y mensaje transitorio de límite (sección 6.5), junto con la
+  integración de las transiciones/atajos de ventana y del redimensionado con
+  teclado/ratón (secciones 6.1, 6.4, 6.5 y 6.6).
 
 ### 9.4 Referencias de implementación
 
@@ -851,14 +873,26 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 15 tests en `tests/logic.test.mjs`, todos pasan con
+- Estado actual: 24 tests en `tests/logic.test.mjs`, todos pasan con
   `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
-  ciclado de zonas, ocupación/Snap Assist y coerción de config.
-- Pendiente: tests de transiciones del FSM de ventana (6.1), swaps (6.4),
-  redimensionado por teclado y ratón (6.5 y 6.6), decisión tras acoplar
-  (5.5), barra de acción global y reglas R1–R18.
+  ciclado de zonas, ocupación/Snap Assist, coerción de config, catálogo de
+  ranuras canónicas y solapes, `planSnap` (libre, no-op, rechazo por mínimo,
+  swap 1-a-1 con y sin rect redimensionado, evict, reservas minimizadas
+  desplazadas, swap de bloque 1 ↔ N y fallback), y `postSnapDecision`
+  (KRunner en ventana única, menú de huecos con/sin candidatas y primer
+  acople).
+- Validado en sesión virtual KWin 6.3.6 (Wayland, pantalla virtual
+  1280×720): carga del script, picker `Meta+Z` con selección de layout/zona y
+  `Return`/`Escape`, apertura/cierre de picker por hover, arrastre a banda
+  superior con asomo/despliegue y snap, Snap Assist con zonas vacías y
+  tarjetas, colocación por tarjeta/dígito, cierre por `Escape` y al abrirse
+  otra ventana, geometría final exacta y apertura de KRunner mediante
+  `DBusCall`. No hay suite automatizada de UI en el repositorio.
+- Pendiente: tests de transiciones del FSM de ventana (6.1) y discrepancia
+  `TR ↔ BR` (§12), swaps (6.4), redimensionado por teclado y ratón (6.5 y
+  6.6), barra de acción global y reglas R1–R18 restantes.
 - Criterio de aceptación UI: el overlay abre/cierra según el FSM de la
   sección 5; el snap aplica geometría exacta y reafirma; los intercambios de
   ventanas (1-a-1 y por bloque 1 ↔ N) ocurren por defecto con la misma tecla de
@@ -954,6 +988,16 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   mensaje breve («Límite de pantalla», «Tamaño mínimo», «Separación mínima»)
   en teclado y ratón, como overlay interno no enfocable que no altera el FSM.
 
+- **Implementación del corte UI (2026-12-19):** el FSM de UI usa un único
+  `uiState` y `dispatch(event, payload)`; KRunner se invoca con `DBusCall`
+  (`org.kde.krunner` `/App` `org.kde.krunner.App` `display`); los defaults y
+  rangos de configuración quedan fijados en §8.2 y en `main.xml`/`config.ui`.
+  `applySnap` determina `first` ignorando asignaciones `suspended` (un snap
+  desde `MAXIMIZED`/fullscreen a su última ranura vuelve a ser primer acople
+  para §5.5/R18), y `reassertTick` limpia `tile`/`maximizeMode` en cada pasada
+  de reafirmación (R13). La discordancia `TR ↔ BR` de §6.1 frente a §6.4 se
+  anota como pendiente en §12 antes de implementar las transiciones.
+
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
 ### Resueltas (2026-12-19)
@@ -985,4 +1029,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### Pendientes
 
-Ninguna. Todas las preguntas abiertas del SRS quedan resueltas.
+1. **Discrepancia de transiciones `TR ↔ BR` (a confirmar antes de implementar
+   el FSM de ventana):** la tabla de §6.1 (y el diagrama de §6) lista
+   `TR → TOP, RIGHT` sin `Super+↓`, mientras que el ejemplo canónico de §6.4
+   indica que `Super+↓` desde `TR` intercambia `TR ↔ BR` (y `Super+↑` desde
+   `BR` deshace el intercambio) en lugar de ir a `RIGHT`. Hay que decidir si
+   se añaden `TR ↔ BR`/`BR ↔ TR` a §6.1 y al diagrama con prioridad de swap o
+   si se ajusta el ejemplo de §6.4. No afecta al corte UI actual, que difiere
+   las transiciones.

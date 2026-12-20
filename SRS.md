@@ -69,7 +69,11 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   - `win11-snap-overlay` usa `Meta+Z`. Mientras ambos scripts estén
     habilitados habrá conflicto de atajo. Confirmado (pregunta 5):
     `scripts/install.sh --replace-old` (tarea `mise run install-replace`)
-    deshabilita el plugin antiguo sin borrar sus archivos.
+    deshabilita el plugin antiguo sin borrar sus archivos y ejecuta
+    `native-arrows.sh reset-legacy`, que neutraliza y da de baja sus acciones
+    «Windows 11 Snap Overlay: *» en KGlobalAccel: con `Autoloading` sus
+    atajos persistidos (`Esc`, `Return`, flechas, dígitos, `Meta+Z`) seguían
+    capturándose aunque el plugin estuviera deshabilitado.
   - Existe un comportamiento observado en el overlay antiguo: abierto con
     `Meta+Z`, se cierra a los ~400 ms si el cursor no está sobre el botón o el
     popup. El FSM nuevo solo aplica `leaveElapsed` en `PICKER_HOVER`.
@@ -309,9 +313,15 @@ stateDiagram-v2
   clics (`outputOnly: false`). En `libplasma` Plasma/6.3, `outputOnly: true`
   añade `Qt::WindowTransparentForInput` en Wayland (además de la forma de
   input vacía en X11), por lo que el popup se dibuja pero los clics lo
-  atraviesan y `LayoutCard` no recibe `onClicked`. Los overlays auxiliares
-  (`previewOverlay`, `limitHintOverlay`) siguen siendo `QuickWindow.Window`
-  transparentes al input.
+  atraviesan y `LayoutCard` no recibe `onClicked`. Además, KWin no descarta
+  ventanas internas por `Qt::WindowTransparentForInput`
+  (`InternalWindow::hitTest` solo mira la máscara y la propiedad `outputOnly`
+  del `QWindow`), y todas las ventanas internas comparten `OverlayLayer`: un
+  overlay auxiliar por encima del selector le roba hover y clic. Por eso
+  `previewOverlay` y `limitHintOverlay` son `PlasmaCore.Dialog` con
+  `type: OnScreenDisplay`, `location: Desktop`, `backgroundHints: NoBackground`
+  y `outputOnly: true`; el picker queda sin `Qt::Popup` ni overlays que
+  intercepten el puntero.
 - **Arrastre a banda superior:** solo para gestos de movimiento
   (`mode = move`), no para resize. Polling cada 16 ms al iniciar
   `interactiveMoveResizeStarted`. Banda superior centrada y acotada en ancho
@@ -1281,6 +1291,28 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   overlay. El diálogo principal pasa a `outputOnly: false`; los overlays
   auxiliares (`previewOverlay`, `limitHintOverlay`) conservan su
   transparencia al input.
+- **Pointer del selector y atajos heredados (corrección 2026-12-19, issue
+  #10):** sustituye la decisión anterior de mantener `previewOverlay` y
+  `limitHintOverlay` como `QuickWindow.Window` con
+  `Qt::WindowTransparentForInput`. En KWin 6, `InternalWindow::hitTest` no
+  consulta ese flag: solo descarta la ventana si tiene máscara no vacía que no
+  contiene el punto o si su `QWindow` tiene la propiedad `outputOnly`; las
+  ventanas internas están siempre en `OverlayLayer`, así que el overlay del
+  preview (visible al seleccionar zona) quedaba por encima del selector y se
+  comía hover y clic (un `Qt::Popup` experimental tampoco lo resolvía: el
+  overlay seguía por encima y absorbía la pulsación). Los dos overlays
+  auxiliares pasan a ser `PlasmaCore.Dialog` con `type: OnScreenDisplay`,
+  `location: Desktop`, `backgroundHints: NoBackground` y `outputOnly: true`
+  (mismo mecanismo que el OSD propio de KWin); el selector mantiene
+  `outputOnly: false` y sus flags sin `Qt::Popup`. Además,
+  `install.sh --replace-old` ejecuta `native-arrows.sh reset-legacy`, que
+  neutraliza (`setForeignShortcutKeys` vacío) y da de baja (`unregister`) las
+  acciones «Windows 11 Snap Overlay: *» bajo el componente `kwin`: con
+  `Autoloading` sus atajos persistidos (`Esc`, `Return`, flechas, dígitos,
+  `Meta+Z`) seguían capturándose aunque el plugin antiguo estuviera
+  deshabilitado, impidiendo cerrar el selector con `Esc` y usar las teclas
+  del picker. Las pruebas de contrato de `tests/ui.test.mjs` y
+  `tests/install.test.mjs` cubren ambos extremos.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1336,6 +1368,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     huérfano; `mise run uninstall` sigue siendo la vía explícita. Las
     conexiones de señales de ventana se desconectan al retirar ventanas y en
     `Component.onDestruction` (`signalBindings`).
+11. **Resuelta (2026-12-19) — clic/hover en el selector y `Esc` (issue #10):**
+    el overlay de preview interceptaba el puntero por ser una ventana interna
+    KWin por encima del picker; pasa a `PlasmaCore.Dialog` con
+    `outputOnly: true` (igual que el limit-hint). Los atajos huérfanos de
+    «Windows 11 Snap Overlay», que bloqueaban `Esc` y las teclas del selector,
+    se limpian con `install.sh --replace-old` (`reset-legacy`).
 
 ### Pendientes
 

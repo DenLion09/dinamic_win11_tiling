@@ -7,7 +7,7 @@
 # - unload the script and auto-restore the native shortcuts when the plugin
 #   is removed or disabled outside uninstall.sh.
 #
-# Usage: native-arrows.sh takeover|restore|reset-script|unload-script|auto-restore
+# Usage: native-arrows.sh takeover|restore|reset-script|reset-legacy|unload-script|auto-restore
 set -euo pipefail
 
 ID="dinamic-win11-tiling"
@@ -64,8 +64,13 @@ SCRIPT_ACTIONS=(
     "Dinamic Win11 Tiling: Close overlay"
 )
 
+# Prefix of the actions owned by the legacy win11-snap-overlay plugin. They
+# share the "kwin" component with the script's own actions and with native
+# KWin shortcuts.
+LEGACY_ACTION_PREFIX="Windows 11 Snap Overlay:"
+
 usage() {
-    echo "Uso: $0 takeover|restore|reset-script|unload-script|auto-restore" >&2
+    echo "Uso: $0 takeover|restore|reset-script|reset-legacy|unload-script|auto-restore" >&2
 }
 
 die() {
@@ -259,6 +264,40 @@ reset_script() {
     echo "Acciones previas del script limpiadas en KGlobalAccel: $count."
 }
 
+# Release the legacy win11-snap-overlay actions from KGlobalAccel. They live
+# under the "kwin" component, and with Autoloading their persisted keys (Esc,
+# Return, arrows, digits, Meta+Z...) keep being grabbed even after the old
+# plugin is disabled, swallowing the picker's own shortcuts. Neutralizing the
+# persisted keys first (so a KWin restart cannot reload them) and unregistering
+# the live actions leaves them inert.
+reset_legacy() {
+    need_gdbus
+    local raw live_actions action id result count=0 failed=0
+    raw="$(gdbus_call allActionsForComponent "['kwin','','','']" 2>/dev/null)" || failed=1
+    live_actions="$(printf '%s' "$raw" | grep -o "$LEGACY_ACTION_PREFIX [^']*" | LC_ALL=C sort -u || true)"
+    if [[ -z "$live_actions" ]]; then
+        [[ "$failed" -eq 1 ]] && die "no se pudo consultar KGlobalAccel para limpiar las acciones heredadas."
+        echo "Sin acciones heredadas de Windows 11 Snap Overlay en KGlobalAccel."
+        return 0
+    fi
+    while IFS= read -r action; do
+        [[ -n "$action" ]] || continue
+        id="$(action_id_for "$action")"
+        if ! gdbus_call setForeignShortcutKeys "$id" "[]" >/dev/null 2>&1; then
+            failed=1
+        fi
+        if result="$(gdbus_call unregister "kwin" "$action" 2>/dev/null)"; then
+            [[ "$result" == "(true,)" ]] && count=$((count + 1))
+        else
+            failed=1
+        fi
+    done <<< "$live_actions"
+    if [[ "$failed" -eq 1 ]]; then
+        die "no se pudieron limpiar todas las acciones heredadas de Windows 11 Snap Overlay."
+    fi
+    echo "Acciones heredadas de Windows 11 Snap Overlay limpiadas: $count."
+}
+
 # Ask KWin to unload the script and wait until isScriptLoaded reports false.
 unload_kwin_script() {
     command -v gdbus >/dev/null 2>&1 || return 0
@@ -331,6 +370,7 @@ case "${1:-}" in
     takeover) takeover ;;
     restore) restore ;;
     reset-script) reset_script ;;
+    reset-legacy) reset_legacy ;;
     unload-script) unload_kwin_script || die "KWin no descargó $ID a tiempo." ;;
     auto-restore) auto_restore ;;
     *)

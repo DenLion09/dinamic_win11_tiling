@@ -65,6 +65,13 @@ fi
 if ! bash "$ROOT/scripts/native-arrows.sh" reset-script; then
     echo "Aviso: no se pudieron limpiar las acciones previas del script en KGlobalAccel." >&2
 fi
+# Migrating from win11-snap-overlay: its actions stay autoloaded under the
+# "kwin" component and grab Esc/Return/arrows/digits, hiding the picker keys.
+if [ "$REPLACE_OLD" -eq 1 ]; then
+    if ! bash "$ROOT/scripts/native-arrows.sh" reset-legacy; then
+        echo "Aviso: no se pudieron limpiar los atajos heredados de win11-snap-overlay." >&2
+    fi
+fi
 
 mkdir -p "$DEST"
 rm -rf "$DEST/contents" "$DEST/metadata.json"

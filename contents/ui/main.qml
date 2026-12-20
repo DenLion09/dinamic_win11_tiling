@@ -1899,24 +1899,26 @@ PlasmaCore.Dialog {
             }
         }
 
-        // Full-screen zone preview (input-transparent).
-        QuickWindow.Window {
+        // Full-screen zone preview (input-transparent). Must be a
+        // PlasmaCore.Dialog with outputOnly: true: KWin only skips internal
+        // windows in its pointer hit-test when the QWindow carries this
+        // property; a plain QuickWindow with WindowTransparentForInput still
+        // intercepts clicks and hover.
+        PlasmaCore.Dialog {
             id: previewOverlay
             title: "[dinamic-win11-tiling] preview"
-            flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
-            color: "transparent"
-            transientParent: null
-            x: root.activeArea.x
-            y: root.activeArea.y
-            width: Math.max(1, root.activeArea.width)
-            height: Math.max(1, root.activeArea.height)
+            type: PlasmaCore.Dialog.OnScreenDisplay
+            location: PlasmaCore.Types.Desktop
+            outputOnly: true
+            backgroundHints: PlasmaCore.Dialog.NoBackground
+            flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint
+            x: root.previewRect.x
+            y: root.previewRect.y
             visible: root.previewRect.width > 0
 
             Rectangle {
-                x: root.previewRect.x - root.activeArea.x
-                y: root.previewRect.y - root.activeArea.y
-                width: root.previewRect.width
-                height: root.previewRect.height
+                width: Math.max(1, root.previewRect.width)
+                height: Math.max(1, root.previewRect.height)
                 radius: 10
                 color: root.dragPreviewFill
                 border.color: root.plasmaOverlayBorder
@@ -1930,12 +1932,14 @@ PlasmaCore.Dialog {
         // UI FSM; auto-hides after ~600 ms.
         // Reuse an identical hint to avoid rebuilding the overlay every drag
         // tick while restarting the auto-hide timer.
-        QuickWindow.Window {
+        PlasmaCore.Dialog {
             id: limitHintOverlay
             title: "[dinamic-win11-tiling] limit-hint"
-            flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
-            color: "transparent"
-            transientParent: null
+            type: PlasmaCore.Dialog.OnScreenDisplay
+            location: PlasmaCore.Types.Desktop
+            outputOnly: true
+            backgroundHints: PlasmaCore.Dialog.NoBackground
+            flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint
             visible: root.limitHintVisible
             readonly property var hint: root.limitHint
             readonly property var hintArea: hint ? hint.area : { x: 0, y: 0, width: 1, height: 1 }
@@ -1947,77 +1951,82 @@ PlasmaCore.Dialog {
             width: Math.max(1, hintArea.width + 2 * margin)
             height: Math.max(1, hintArea.height + 2 * margin)
 
-            Repeater {
-                model: limitHintOverlay.hint ? limitHintOverlay.hint.entries : []
+            Item {
+                width: Math.max(1, limitHintOverlay.hintArea.width + 2 * limitHintOverlay.margin)
+                height: Math.max(1, limitHintOverlay.hintArea.height + 2 * limitHintOverlay.margin)
 
-                Item {
-                    id: hintEntry
-                    required property var modelData
-                    readonly property var focusRect: modelData.rect
-                    readonly property string edge: modelData.edge
+                Repeater {
+                    model: limitHintOverlay.hint ? limitHintOverlay.hint.entries : []
 
-                    Rectangle {
-                        color: "#e53935"
-                        radius: 1
-                        x: hintEntry.edge === "left" ? hintEntry.focusRect.x - limitHintOverlay.ox - 1.5
-                            : hintEntry.edge === "right" ? hintEntry.focusRect.x + hintEntry.focusRect.width - limitHintOverlay.ox - 1.5
-                            : hintEntry.focusRect.x - limitHintOverlay.ox
-                        y: hintEntry.edge === "up" ? hintEntry.focusRect.y - limitHintOverlay.oy - 1.5
-                            : hintEntry.edge === "down" ? hintEntry.focusRect.y + hintEntry.focusRect.height - limitHintOverlay.oy - 1.5
-                            : hintEntry.focusRect.y - limitHintOverlay.oy
-                        width: (hintEntry.edge === "left" || hintEntry.edge === "right") ? 3 : hintEntry.focusRect.width
-                        height: (hintEntry.edge === "up" || hintEntry.edge === "down") ? 3 : hintEntry.focusRect.height
-                    }
-
-                    Repeater {
-                        model: hintEntry.modelData.neighbors || []
+                    Item {
+                        id: hintEntry
+                        required property var modelData
+                        readonly property var focusRect: modelData.rect
+                        readonly property string edge: modelData.edge
 
                         Rectangle {
-                            id: neighborMark
-                            required property var modelData
-                            readonly property var nr: modelData.rect
-                            readonly property string ne: modelData.edge
                             color: "#e53935"
                             radius: 1
-                            x: neighborMark.ne === "left" ? neighborMark.nr.x - limitHintOverlay.ox - 1.5
-                                : neighborMark.ne === "right" ? neighborMark.nr.x + neighborMark.nr.width - limitHintOverlay.ox - 1.5
-                                : neighborMark.nr.x - limitHintOverlay.ox
-                            y: neighborMark.ne === "up" ? neighborMark.nr.y - limitHintOverlay.oy - 1.5
-                                : neighborMark.ne === "down" ? neighborMark.nr.y + neighborMark.nr.height - limitHintOverlay.oy - 1.5
-                                : neighborMark.nr.y - limitHintOverlay.oy
-                            width: (neighborMark.ne === "left" || neighborMark.ne === "right") ? 3 : neighborMark.nr.width
-                            height: (neighborMark.ne === "up" || neighborMark.ne === "down") ? 3 : neighborMark.nr.height
+                            x: hintEntry.edge === "left" ? hintEntry.focusRect.x - limitHintOverlay.ox - 1.5
+                                : hintEntry.edge === "right" ? hintEntry.focusRect.x + hintEntry.focusRect.width - limitHintOverlay.ox - 1.5
+                                : hintEntry.focusRect.x - limitHintOverlay.ox
+                            y: hintEntry.edge === "up" ? hintEntry.focusRect.y - limitHintOverlay.oy - 1.5
+                                : hintEntry.edge === "down" ? hintEntry.focusRect.y + hintEntry.focusRect.height - limitHintOverlay.oy - 1.5
+                                : hintEntry.focusRect.y - limitHintOverlay.oy
+                            width: (hintEntry.edge === "left" || hintEntry.edge === "right") ? 3 : hintEntry.focusRect.width
+                            height: (hintEntry.edge === "up" || hintEntry.edge === "down") ? 3 : hintEntry.focusRect.height
+                        }
+
+                        Repeater {
+                            model: hintEntry.modelData.neighbors || []
+
+                            Rectangle {
+                                id: neighborMark
+                                required property var modelData
+                                readonly property var nr: modelData.rect
+                                readonly property string ne: modelData.edge
+                                color: "#e53935"
+                                radius: 1
+                                x: neighborMark.ne === "left" ? neighborMark.nr.x - limitHintOverlay.ox - 1.5
+                                    : neighborMark.ne === "right" ? neighborMark.nr.x + neighborMark.nr.width - limitHintOverlay.ox - 1.5
+                                    : neighborMark.nr.x - limitHintOverlay.ox
+                                y: neighborMark.ne === "up" ? neighborMark.nr.y - limitHintOverlay.oy - 1.5
+                                    : neighborMark.ne === "down" ? neighborMark.nr.y + neighborMark.nr.height - limitHintOverlay.oy - 1.5
+                                    : neighborMark.nr.y - limitHintOverlay.oy
+                                width: (neighborMark.ne === "left" || neighborMark.ne === "right") ? 3 : neighborMark.nr.width
+                                height: (neighborMark.ne === "up" || neighborMark.ne === "down") ? 3 : neighborMark.nr.height
+                            }
                         }
                     }
                 }
-            }
 
-            Rectangle {
-                id: limitLabel
-                readonly property var entry: limitHintOverlay.hint && limitHintOverlay.hint.entries.length > 0
-                    ? limitHintOverlay.hint.entries[0] : null
-                readonly property var fr: entry ? entry.rect : ({ x: 0, y: 0, width: 0, height: 0 })
-                readonly property string edge: entry ? entry.edge : ""
-                readonly property real rawX: edge === "right"
-                    ? fr.x + fr.width - limitHintOverlay.ox - width - 8
-                    : fr.x - limitHintOverlay.ox + 8
-                readonly property real rawY: edge === "down"
-                    ? fr.y + fr.height - limitHintOverlay.oy - height - 8
-                    : fr.y - limitHintOverlay.oy + 8
-                x: Math.max(4, Math.min(rawX, limitHintOverlay.width - width - 4))
-                y: Math.max(4, Math.min(rawY, limitHintOverlay.height - height - 4))
-                width: limitLabelText.implicitWidth + 16
-                height: limitLabelText.implicitHeight + 8
-                radius: 4
-                color: Qt.rgba(0.9, 0.22, 0.21, 0.94)
+                Rectangle {
+                    id: limitLabel
+                    readonly property var entry: limitHintOverlay.hint && limitHintOverlay.hint.entries.length > 0
+                        ? limitHintOverlay.hint.entries[0] : null
+                    readonly property var fr: entry ? entry.rect : ({ x: 0, y: 0, width: 0, height: 0 })
+                    readonly property string edge: entry ? entry.edge : ""
+                    readonly property real rawX: edge === "right"
+                        ? fr.x + fr.width - limitHintOverlay.ox - width - 8
+                        : fr.x - limitHintOverlay.ox + 8
+                    readonly property real rawY: edge === "down"
+                        ? fr.y + fr.height - limitHintOverlay.oy - height - 8
+                        : fr.y - limitHintOverlay.oy + 8
+                    x: Math.max(4, Math.min(rawX, limitHintOverlay.width - width - 4))
+                    y: Math.max(4, Math.min(rawY, limitHintOverlay.height - height - 4))
+                    width: limitLabelText.implicitWidth + 16
+                    height: limitLabelText.implicitHeight + 8
+                    radius: 4
+                    color: Qt.rgba(0.9, 0.22, 0.21, 0.94)
 
-                Text {
-                    id: limitLabelText
-                    anchors.centerIn: parent
-                    text: limitHintOverlay.hint ? limitHintOverlay.hint.message : ""
-                    color: "white"
-                    font.pixelSize: 12
-                    font.bold: true
+                    Text {
+                        id: limitLabelText
+                        anchors.centerIn: parent
+                        text: limitHintOverlay.hint ? limitHintOverlay.hint.message : ""
+                        color: "white"
+                        font.pixelSize: 12
+                        font.bold: true
+                    }
                 }
             }
         }

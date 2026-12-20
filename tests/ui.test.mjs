@@ -33,3 +33,39 @@ test("auxiliary preview and limit-hint overlays are outputOnly dialogs", () => {
             `${id} must be a PlasmaCore.Dialog with outputOnly: true`);
     }
 });
+
+test("snap/transition geometry animates and reasserts the exact target", () => {
+    // Issue #11: fixed 150 ms OutCubic animation driven by a 16 ms timer,
+    // interpolating with Logic.animationRect and finishing on the exact target
+    // before the remaining R13 reassertion passes.
+    assert.match(mainQml, /geometryAnimationDuration:\s*150\b/);
+    assert.match(mainQml, /id:\s*geometryAnimTimer[\s\S]*?interval:\s*16\b/);
+    assert.match(mainQml, /Logic\.animationRect\(a\.from, a\.to, t\)/);
+    assert.match(mainQml, /function writeSnapGeometry\(window, rect, passes, animate\)/);
+    assert.match(mainQml, /setFrameGeometry\(w, a\.to\)/);
+    assert.match(mainQml, /queueReassert\(c\.window, c\.to, c\.passes\)/);
+    // POST_SNAP must wait for animations and pending writes.
+    assert.match(mainQml, /if \(hasPendingGeometry\(\)\)/);
+});
+
+test("mouse resize/drag geometry writes bypass animation", () => {
+    const writeResize = mainQml.match(/function writeResizeGeometry[\s\S]*?\n    \}/);
+    assert.ok(writeResize, "writeResizeGeometry must exist");
+    assert.doesNotMatch(writeResize[0], /geometryAnimations|animationRect/);
+    const finishResize = mainQml.match(/function finishResizeSession[\s\S]*?\n    \}/);
+    assert.ok(finishResize, "finishResizeSession must exist");
+    assert.match(finishResize[0], /writeSnapGeometry\(win, target, 2, false\)/);
+});
+
+test("animations are cancelled/retargeted and completed on environment changes", () => {
+    const cancelPending = mainQml.match(/function cancelPending[\s\S]*?\n    \}/);
+    assert.ok(cancelPending, "cancelPending must exist");
+    assert.match(cancelPending[0], /geometryAnimations = keepAnim/);
+    assert.match(mainQml, /function completeAllAnimations\(\)/);
+    const env = mainQml.match(/function onEnvironmentChanged[\s\S]*?\n    \}/);
+    assert.ok(env, "onEnvironmentChanged must exist");
+    assert.match(env[0], /completeAllAnimations\(\)/);
+    const destroyed = mainQml.match(/Component\.onDestruction[\s\S]*?\n    \}/);
+    assert.ok(destroyed, "Component.onDestruction must exist");
+    assert.match(destroyed[0], /geometryAnimations = \[\]/);
+});

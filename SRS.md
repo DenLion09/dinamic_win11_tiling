@@ -1108,8 +1108,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 42 tests en `tests/logic.test.mjs`, todos pasan con
-  `mise run test` (más las comprobaciones de contrato de UI e instalación).
+- Estado actual: 38 tests en `tests/logic.test.mjs`, 5 de contrato de UI en
+  `tests/ui.test.mjs` y 1 de instalación; 44 en total, todos pasan con
+  `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
   ciclado de zonas, ocupación/Snap Assist, coerción de config, catálogo de
@@ -1136,8 +1137,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 - Pendiente de validación en vivo por el usuario (tras `mise run install` en
   su sesión KWin): atajos `Super+flecha`/`Super+Shift+flecha` con las seis
   acciones nativas liberadas por el instalador, resize con ratón y aviso
-  visual de límite. Pendientes para cortes posteriores: barra de acción
-  global, fullscreen y reglas R1–R18 restantes.
+  visual de límite. Pendiente también de validar en vivo la fluidez de las
+  transiciones suaves de la sección 6.7 (snap, transiciones, swaps, resize con
+  teclado) y que el arrastre/resize con ratón no se animan. Pendientes para
+  cortes posteriores: barra de acción global, fullscreen y reglas R1–R18
+  restantes.
 - La resolución del conflicto de atajos nativos se valida con un servicio
   D-Bus simulado de `KGlobalAccel` en una sesión aislada (`native-arrows.sh
   takeover`/`restore`/`reset-script`/`auto-restore`, incluyendo respaldo,

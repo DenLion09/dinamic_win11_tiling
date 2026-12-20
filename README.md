@@ -13,7 +13,8 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 > la apertura de KRunner al acoplar una ventana única, las transiciones
 > `Super` + flechas con intercambio automático, el redimensionado con
 > `Super+Shift` + flechas o con el gesto de resize del ratón y el aviso visual
-> de límite, la pantalla de configuración y el instalador. Quedan para otra
+> de límite, transiciones suaves de 150 ms al acoplar, mover e intercambiar
+> ventanas, la pantalla de configuración y el instalador. Quedan para otra
 > iteración la barra de acción global y las transiciones de fullscreen.
 
 ## Qué podrás hacer

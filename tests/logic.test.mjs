@@ -19,6 +19,7 @@ const exported = [
     "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
     "slotState", "layoutZoneForSlot", "planTransition",
     "assignmentRect", "planResize", "mouseResizeEdges", "mouseResizeDeltas",
+    "easeOutCubic", "animationRect",
     "clampNumber", "boolValue"
 ];
 
@@ -847,6 +848,49 @@ test("mouseResizeEdges mirrors KWin gravity thirds/halves and mouseResizeDeltas 
         ["W", { x: 0, y: 0, width: 1060, height: 1080 }],
         ["X", { x: 1060, y: 0, width: 860, height: 540 }]
     ]);
+});
+
+test("easeOutCubic clamps progress and follows the cubic curve", () => {
+    assert.equal(Logic.easeOutCubic(0), 0);
+    assert.equal(Logic.easeOutCubic(1), 1);
+    assert.equal(Logic.easeOutCubic(-1), 0);
+    assert.equal(Logic.easeOutCubic(2), 1);
+    assert.equal(Logic.easeOutCubic(NaN), 0);
+    assert.equal(Logic.easeOutCubic(0.5), 0.875);
+    assert.ok(Math.abs(Logic.easeOutCubic(0.25) - 0.578125) < 1e-9);
+    let prev = 0;
+    for (let i = 1; i <= 20; i++) {
+        const v = Logic.easeOutCubic(i / 20);
+        assert.ok(v >= prev, "easing must be monotonic");
+        prev = v;
+    }
+});
+
+test("animationRect interpolates and returns the exact target at the end", () => {
+    const from = { x: 0, y: 0, width: 960, height: 1080 };
+    const to = { x: 960, y: 0, width: 960, height: 1080 };
+    assert.deepEqual(Logic.animationRect(from, to, 0), from);
+    assert.deepEqual(Logic.animationRect(from, to, 0.5),
+        { x: 840, y: 0, width: 960, height: 1080 });
+    assert.deepEqual(Logic.animationRect(from, to, 1), to);
+    assert.deepEqual(Logic.animationRect(from, to, 2), to);
+    assert.deepEqual(Logic.animationRect(from, to, -1), from);
+    assert.deepEqual(Logic.animationRect(null, to, 0.5), to);
+    assert.equal(Logic.animationRect(from, null, 0.5), null);
+
+    // Target coordinates are copied verbatim once the animation completes.
+    const exact = { x: 13, y: 27, width: 191, height: 73 };
+    const end = Logic.animationRect(from, exact, 1);
+    assert.deepEqual(end, exact);
+    assert.notEqual(end, exact);
+    // Intermediate frames stay whole-pixel and positive.
+    for (let i = 0; i < 10; i++) {
+        const r = Logic.animationRect(from, exact, i / 10);
+        for (const k of ["x", "y", "width", "height"]) {
+            assert.equal(Number.isInteger(r[k]), true);
+        }
+        assert.ok(r.width >= 1 && r.height >= 1);
+    }
 });
 
 test("clampNumber and boolValue coerce config values safely", () => {

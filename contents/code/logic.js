@@ -1177,6 +1177,39 @@ function planTransition(assignments, focusedWindow, direction, state, minFrame, 
 }
 
 // --------------------------------------------------------------------------
+// Geometry transitions (section 6.7)
+// --------------------------------------------------------------------------
+
+// Ease-out cubic with progress clamped to [0, 1].
+function easeOutCubic(t) {
+    var p = Number(t);
+    if (!isFinite(p)) p = 0;
+    p = Math.min(Math.max(p, 0), 1);
+    var inv = 1 - p;
+    return 1 - inv * inv * inv;
+}
+
+// Interpolated frame between `from` and `to` for a progress in [0, 1].
+// Intermediate frames are rounded to whole pixels; at >= 1 the exact target
+// rect is returned so the final write matches planSnap/planResize.
+function animationRect(from, to, progress) {
+    if (!to) return null;
+    var p = Number(progress);
+    if (!isFinite(p)) p = 0;
+    var src = from || to;
+    if (p >= 1) {
+        return { x: to.x, y: to.y, width: to.width, height: to.height };
+    }
+    var e = easeOutCubic(p);
+    return {
+        x: Math.round(src.x + (to.x - src.x) * e),
+        y: Math.round(src.y + (to.y - src.y) * e),
+        width: Math.max(1, Math.round(src.width + (to.width - src.width) * e)),
+        height: Math.max(1, Math.round(src.height + (to.height - src.height) * e))
+    };
+}
+
+// --------------------------------------------------------------------------
 // Config coercion
 // --------------------------------------------------------------------------
 

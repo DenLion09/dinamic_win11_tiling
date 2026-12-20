@@ -51,6 +51,9 @@ PlasmaCore.Dialog {
     readonly property int resizeStep: Logic.clampNumber(readSetting("resizeStep", 5), 5, 1, 50)
     readonly property bool mouseResizeEnabled: Logic.boolValue(readSetting("mouseResizeEnabled", true), true)
     readonly property bool debugLog: Logic.boolValue(readSetting("debugLog", false), false)
+    // Smooth geometry transitions (section 6.7): fixed values, coherent with
+    // the overlay's 150 ms OutCubic animation.
+    readonly property int geometryAnimationDuration: 150
 
     function log(message) {
         if (debugLog) {
@@ -146,6 +149,7 @@ PlasmaCore.Dialog {
     property var knownWindows: []
     property var signalBindings: []
     property var pendingWrites: []
+    property var geometryAnimations: []
     property var assignments: []
 
     // Post-snap / Snap Assist context.
@@ -377,7 +381,14 @@ PlasmaCore.Dialog {
         for (var i = 0; i < pendingWrites.length; i++) {
             if (pendingWrites[i].window === window) return true
         }
+        for (var j = 0; j < geometryAnimations.length; j++) {
+            if (geometryAnimations[j].window === window) return true
+        }
         return false
+    }
+
+    function hasPendingGeometry() {
+        return pendingWrites.length > 0 || geometryAnimations.length > 0
     }
 
     function cancelPending(window) {
@@ -386,6 +397,12 @@ PlasmaCore.Dialog {
             if (pendingWrites[i].window !== window) keep.push(pendingWrites[i])
         }
         if (keep.length !== pendingWrites.length) pendingWrites = keep
+        if (geometryAnimations.length > 0) {
+            var keepAnim = geometryAnimations.filter(function (a) {
+                return a.window !== window
+            })
+            if (keepAnim.length !== geometryAnimations.length) geometryAnimations = keepAnim
+        }
     }
 
     function removeAssignment(window) {
@@ -454,12 +471,11 @@ PlasmaCore.Dialog {
     }
 
     // ------------------------------------------------------------------
-    // Geometry writes (R13: up to 3 passes, ~100 ms)
+    // Geometry writes (R13: up to 3 passes, ~100 ms; section 6.7: animated
+    // non-interactive transitions of 150 ms with the exact target written at
+    // the end, then the remaining R13 reassertion passes).
     // ------------------------------------------------------------------
-    function writeSnapGeometry(window, rect, passes) {
-        if (!window || window.deleted) return false
-        var target = plainRect(rect)
-        cancelPending(window)
+    function clearNativeGeometryState(window) {
         try {
             if (window.tile !== null && window.tile !== undefined) window.tile = null
         } catch (e) {
@@ -468,18 +484,102 @@ PlasmaCore.Dialog {
             if (window.maximizeMode) window.setMaximize(false, false)
         } catch (e) {
         }
+    }
+
+    function setFrameGeometry(window, rect) {
         try {
-            window.frameGeometry = Qt.rect(target.x, target.y, target.width, target.height)
+            window.frameGeometry = Qt.rect(rect.x, rect.y, rect.width, rect.height)
+            return true
         } catch (e) {
             log("frameGeometry failed for " + window.caption + ": " + e)
             return false
         }
-        var total = passes === undefined ? 3 : passes
+    }
+
+    function queueReassert(window, target, total) {
         if (total > 1) {
             pendingWrites = pendingWrites.concat([{ window: window, rect: target, remaining: total - 1 }])
             if (!reassertTimer.running) reassertTimer.start()
         }
+    }
+
+    function writeSnapGeometry(window, rect, passes, animate) {
+        if (!window || window.deleted) return false
+        var target = plainRect(rect)
+        cancelPending(window)
+        clearNativeGeometryState(window)
+        var total = passes === undefined ? 3 : passes
+        var shouldAnimate = animate !== false
+            && total > 0
+            && !window.minimized && !window.fullScreen
+            && !resizeActive
+        if (shouldAnimate) {
+            var from = plainRect(window.frameGeometry)
+            if (!Logic.rectsNearlyEqual(from, target, 0.5)) {
+                // Write the start frame unchanged and let geometryAnimTimer
+                // interpolate towards the exact target.
+                geometryAnimations = geometryAnimations.concat([{
+                    window: window,
+                    from: from,
+                    to: target,
+                    start: Date.now(),
+                    duration: geometryAnimationDuration,
+                    passes: total
+                }])
+                return true
+            }
+        }
+        if (!setFrameGeometry(window, target)) return false
+        queueReassert(window, target, total)
         return true
+    }
+
+    function geometryAnimationTick() {
+        if (geometryAnimations.length === 0) return
+        var now = Date.now()
+        var keep = []
+        var completed = []
+        for (var i = 0; i < geometryAnimations.length; i++) {
+            var a = geometryAnimations[i]
+            var w = a.window
+            if (!w || w.deleted || w.minimized || w.fullScreen || w.maximizeMode) continue
+            var t = a.duration > 0 ? (now - a.start) / a.duration : 1
+            if (t >= 1) {
+                clearNativeGeometryState(w)
+                if (setFrameGeometry(w, a.to)) {
+                    completed.push({ window: w, to: a.to, passes: a.passes })
+                }
+            } else {
+                var r = Logic.animationRect(a.from, a.to, t)
+                try {
+                    w.frameGeometry = Qt.rect(r.x, r.y, r.width, r.height)
+                } catch (e) {
+                    log("animation frame failed for " + w.caption + ": " + e)
+                }
+                keep.push(a)
+            }
+        }
+        geometryAnimations = keep
+        for (var j = 0; j < completed.length; j++) {
+            var c = completed[j]
+            queueReassert(c.window, c.to, c.passes)
+        }
+    }
+
+    // Complete every in-flight animation immediately (screen/desktop change).
+    function completeAllAnimations() {
+        if (geometryAnimations.length === 0) return
+        var list = geometryAnimations
+        geometryAnimations = []
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i]
+            var w = a.window
+            if (!w || w.deleted) continue
+            clearNativeGeometryState(w)
+            if (setFrameGeometry(w, a.to)) {
+                queueReassert(w, a.to, a.passes)
+            }
+        }
     }
 
     function reassertTick() {
@@ -487,18 +587,8 @@ PlasmaCore.Dialog {
         for (var i = 0; i < pendingWrites.length; i++) {
             var p = pendingWrites[i]
             if (!p.window || p.window.deleted) continue
-            try {
-                if (p.window.tile !== null && p.window.tile !== undefined) p.window.tile = null
-            } catch (e) {
-            }
-            try {
-                if (p.window.maximizeMode) p.window.setMaximize(false, false)
-            } catch (e) {
-            }
-            try {
-                p.window.frameGeometry = Qt.rect(p.rect.x, p.rect.y, p.rect.width, p.rect.height)
-            } catch (e) {
-            }
+            clearNativeGeometryState(p.window)
+            setFrameGeometry(p.window, p.rect)
             p.remaining -= 1
             if (p.remaining > 0) keep.push(p)
         }
@@ -1027,6 +1117,7 @@ PlasmaCore.Dialog {
                 first: !hadAssignment
             }
             uiState = "POST_SNAP"
+            settleRetryTimer.stop()
             settleTimer.restart()
         }
         return "ok"
@@ -1149,6 +1240,11 @@ PlasmaCore.Dialog {
 
     function onSettle() {
         if (uiState !== "POST_SNAP") return
+        // Wait for geometry animations and R13 reassertion passes (section 6.7).
+        if (hasPendingGeometry()) {
+            settleRetryTimer.restart()
+            return
+        }
         var ctx = lastSnap
         lastSnap = null
         if (!ctx || !ctx.window || ctx.window.deleted || !ctx.screen) {
@@ -1187,6 +1283,7 @@ PlasmaCore.Dialog {
     // ------------------------------------------------------------------
     function onWindowRemoved(window) {
         if (resizeActive) cancelResizeSession(window)
+        cancelPending(window)
         disconnectWindow(window)
         knownWindows = knownWindows.filter(function (w) { return w !== window })
         removeAssignment(window)
@@ -1231,6 +1328,7 @@ PlasmaCore.Dialog {
 
     function onEnvironmentChanged() {
         clearLimitHint()
+        completeAllAnimations()
         if (resizeActive) cancelResizeSession(null)
         if (dragVisible) {
             retargetDrag()
@@ -1666,7 +1764,9 @@ PlasmaCore.Dialog {
                 ? Logic.assignmentOf(assignments, win) : null
             if (!same) {
                 if (win && !win.deleted) {
-                    writeSnapGeometry(win, target, 2)
+                    // Already at the dragged geometry: commit immediately, no
+                    // re-animation (section 6.7).
+                    writeSnapGeometry(win, target, 2, false)
                 }
                 if (cur) {
                     cur.rect = plainRect(target)
@@ -1835,6 +1935,7 @@ PlasmaCore.Dialog {
         signalBindings = []
         knownWindows = []
         pendingWrites = []
+        geometryAnimations = []
     }
 
     // ------------------------------------------------------------------
@@ -2270,6 +2371,21 @@ PlasmaCore.Dialog {
             interval: 600
             repeat: false
             onTriggered: root.clearLimitHint()
+        }
+
+        Timer {
+            id: settleRetryTimer
+            interval: 50
+            repeat: false
+            onTriggered: root.dispatch("settleElapsed")
+        }
+
+        Timer {
+            id: geometryAnimTimer
+            interval: 16
+            repeat: true
+            running: root.geometryAnimations.length > 0
+            onTriggered: root.geometryAnimationTick()
         }
 
         Timer {

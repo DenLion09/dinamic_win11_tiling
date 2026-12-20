@@ -57,6 +57,58 @@ test("mouse resize/drag geometry writes bypass animation", () => {
     assert.match(finishResize[0], /writeSnapGeometry\(win, target, 2, false\)/);
 });
 
+test("packaged install bootstraps native takeover and watcher from QML", () => {
+    // Issue #12: a KDE Store package cannot run scripts/install.sh. On the
+    // first load main.qml frees the native arrow shortcuts through
+    // KGlobalAccel's D-Bus API, backs them up in the shared INI state file
+    // and triggers the bundled watcher installer through systemd.
+    assert.match(mainQml, /^import QtCore$/m);
+    assert.match(mainQml, /property bool shortcutsReady:\s*false/);
+    assert.match(mainQml, /readonly property string bootstrapIniUrl:.*bootstrap\.ini/);
+    assert.match(mainQml, /readonly property string backupIniUrl:.*native-arrow-shortcuts\.ini/);
+    assert.match(mainQml, /category:\s*"native-shortcuts"/);
+    assert.match(mainQml, /replace\(\/ \/g,\s*"_"\)/);
+    assert.match(mainQml,
+        /parts\.push\(seq\[0\] \+ ":" \+ seq\[1\] \+ ":" \+ seq\[2\] \+ ":" \+ seq\[3\]\)/);
+    assert.match(mainQml, /return parts\.join\(";"\)/);
+    assert.match(mainQml,
+        /existing === "__missing__"[\s\S]*?existing === "" && sequences\.length > 0/);
+    assert.match(mainQml,
+        /method:\s*"shortcutKeys"[\s\S]*?arguments:\s*\[\s*root\.currentActionId\s*\]/);
+    assert.match(mainQml,
+        /method:\s*"setForeignShortcut"[\s\S]*?arguments:\s*\[\s*root\.currentActionId,\s*root\.clearShortcuts\s*\]/);
+    assert.match(mainQml, /bootstrapState\.setValue\("done",\s*"true"\)/);
+    assert.match(mainQml, /bootstrapState\.setValue\("mode",\s*"takeover"\)/);
+    assert.match(mainQml, /method:\s*"Reload"/);
+    assert.match(mainQml,
+        /method:\s*"StartUnit"[\s\S]*?scriptId \+ "-bootstrap\.service"/);
+    assert.match(mainQml, /"ExecStart",\s*"\/bin\/bash " \+ systemdTool \+ " install"/);
+    assert.match(mainQml, /restore-watch\.sh/);
+    assert.match(mainQml, /watcherState\.setValue\("installed",\s*"unsupported"\)/);
+
+    const completed = mainQml.match(/Component\.onCompleted: \{[\s\S]*?\n    \}/);
+    assert.ok(completed, "Component.onCompleted must exist");
+    assert.match(completed[0], /startBootstrap\(\)/);
+
+    // Every ShortcutHandler must wait for shortcutsReady so the script's
+    // actions are registered after the conflicting native actions are freed.
+    const starts = [...mainQml.matchAll(/\n\s*Instantiator\s*\{/g)].map((m) => m.index);
+    let shortcutInstantiators = 0;
+    for (let i = 0; i < starts.length; i++) {
+        const end = i + 1 < starts.length ? starts[i + 1] : mainQml.length;
+        const block = mainQml.slice(starts[i], end);
+        if (!/delegate:\s*ShortcutHandler/.test(block)) {
+            continue;
+        }
+        shortcutInstantiators++;
+        assert.match(block, /active:\s*root\.shortcutsReady/,
+            "ShortcutHandler instantiators must be gated by shortcutsReady");
+    }
+    const shortcutHandlers = mainQml.match(/delegate:\s*ShortcutHandler/g) || [];
+    assert.equal(shortcutInstantiators, shortcutHandlers.length);
+    assert.ok(shortcutInstantiators >= 6);
+});
+
 test("animations are cancelled/retargeted and completed on environment changes", () => {
     const cancelPending = mainQml.match(/function cancelPending[\s\S]*?\n    \}/);
     assert.ok(cancelPending, "cancelPending must exist");

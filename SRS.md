@@ -718,6 +718,49 @@ ajustar también a las ventanas adyacentes, igual que R16.
 - **Configuración:** `mouseResizeEnabled` (por defecto `true`) permite desactivar
   la integración del ratón sin tocar el comportamiento nativo de KWin.
 
+### 6.7 Transiciones suaves de geometría
+
+Los cambios de geometría no interactivos se animan interpolando
+`frameGeometry` en el propio script para que las ventanas no salten entre
+zonas.
+
+- **Alcance:** se animan el snap desde picker, banda superior y Snap Assist, las
+  transiciones `Super+flecha` (incluidos swaps 1-a-1 y swaps de bloque), la
+  restauración de ventanas desplazadas por `evict`, `unsnap`, la restauración
+  de reservas minimizadas/suspendidas y el redimensionado con teclado
+  (`Super+Shift+flecha`). Se animan todas las ventanas afectadas por la
+  operación (foco, desplazadas, intercambiadas y evacuadas).
+- **Sin animación:** el arrastre a banda superior y el resize con ratón siguen
+  el cursor en tiempo real; tampoco se animan el commit/cancelación de una
+  sesión de resize con ratón, los no-op y las operaciones que no cambian la
+  geometría. La animación solo se aplica a ventanas visibles (no minimizadas ni
+  fullscreen) y nunca mientras hay una sesión de resize con ratón activa.
+- **Parámetros (fijos):** duración `150 ms`, easing `Easing.OutCubic`,
+  interpolación por frame a ~16 ms y sin nueva clave de configuración. Se usan
+  valores fijos coherentes con la animación existente del overlay
+  (`NumberAnimation` de 150 ms con `Easing.OutCubic`) para no añadir ajustes
+  innecesarios; la duración y el easing quedan como constantes en `main.qml`.
+- **Cálculo:** `easeOutCubic(t)` y `animationRect(from, to, progress)` (lógica
+  pura en `logic.js`) interpolan `x`, `y`, `width` y `height` con redondeo
+  entero en los frames intermedios. Al alcanzar `progress >= 1` se escribe el
+  rectángulo objetivo exacto de `planSnap`/`planResize`, nunca un valor
+  interpolado.
+- **Reafirmación R13:** mientras una ventana está animándose no se ejecutan
+  pasadas de reafirmación sobre geometrías intermedias. Al terminar la
+  animación se escribe el objetivo exacto y comienzan las pasadas restantes de
+  R13 (cada 100 ms). La ventana en animación cuenta como escritura pendiente a
+  efectos de R10 y del podado de asignaciones (`pruneAssignments`), y el
+  temporizador de asentamiento de `POST_SNAP` espera a que no queden
+  animaciones ni pasadas pendientes antes de evaluar la decisión de §5.5.
+- **Interrupciones:** una nueva escritura sobre la misma ventana cancela su
+  animación y arranca desde la geometría actual (retarget). Iniciar un arrastre
+  o resize del usuario, minimizar, maximizar/entrar en fullscreen o cerrar la
+  ventana cancela la animación de esa ventana. Un cambio de pantalla o
+  escritorio completa de inmediato las animaciones en curso en su objetivo
+  final y descarta el estado temporal; la destrucción del componente limpia
+  animaciones y escrituras pendientes. Cancelar/restaurar un resize con ratón
+  escribe el snapshot de forma inmediata, sin animación.
+
 ## 7. Reglas para ventanas en zonas (R1–R18)
 
 Cada ventana zonificada guarda una asignación:
@@ -826,12 +869,17 @@ registro.
     ranura vieja según R4. Después se recalcula el siguiente hueco.
 - **R13. Aplicación de geometría.** Toda asignación pasa por el servicio de
   escrituras pendientes (hasta 3 pasadas, ~100 ms): en cada pasada limpia
-  `maximizeMode`/`tile` si hiciera falta y reescribe la ranura. Se cancela si
-  la ventana se cierra, si empieza un arrastre del usuario o si se resuelve un
+  `maximizeMode`/`tile` si hiciera falta y reescribe la ranura. Las
+  operaciones no interactivas se animan según la sección 6.7: durante la
+  animación no se reafirman geometrías intermedias; al escribir el objetivo
+  exacto al final de la animación se ejecutan las pasadas restantes. Se cancela
+  si la ventana se cierra, si empieza un arrastre/resize del usuario, si la
+  ventana se minimiza o se maximiza/entra en fullscreen, o si se resuelve un
   nuevo snap/unsnap para esa ventana. El temporizador de asentamiento de Snap
-  Assist (~300 ms) espera a que terminen las pasadas. Durante el resize con
-  ratón las escrituras son inmediatas o limitadas por frame, con reafirmación
-  final al soltar (sección 6.6).
+  Assist (~300 ms, reintentado si queda trabajo pendiente) espera a que
+  terminen las animaciones y las pasadas. Durante el resize con ratón las
+  escrituras son inmediatas o limitadas por frame, con reafirmación final al
+  soltar (sección 6.6).
 - **R14. Límites conocidos.** No se reproduce la agrupación visual de la barra
   de tareas de Windows 11. Las asignaciones no se persisten entre recargas del
   script (las ventanas quedan donde estén pero sin registro). Los overlays
@@ -881,8 +929,10 @@ registro.
    mínimo (R4).
 2. Calcular el rectángulo con el área del monitor de la ventana y `snapGap`.
 3. Limpiar estado nativo de KWin: `setMaximize(false, false)`, `tile = null`.
-4. Escribir `frameGeometry`.
-5. Reafirmar la geometría con escrituras pendientes (R13).
+4. Escribir `frameGeometry` (animado con transición suave si procede, sección
+   6.7).
+5. Reafirmar la geometría objetivo con escrituras pendientes tras la animación
+   (R13).
 
 ## 8. Configuración
 
@@ -978,6 +1028,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   - El redimensionado con ratón reutiliza `planResize` con un snapshot de los
     rects efectivos al iniciar el gesto (§6.6); `main.qml` aplica el preview en
     cada paso y persiste o restaura el snapshot al soltar.
+- Transiciones suaves (`§6.7`, 2026-12-20):
+  - `easeOutCubic(t)` aplica el easing de salida cúbico con `t` acotado a
+    `[0, 1]`.
+  - `animationRect(from, to, progress)` devuelve el rectángulo interpolado
+    `{x, y, width, height}` con redondeo entero; en `progress >= 1` devuelve
+    exactamente `to`.
 
 ### 9.3 Componentes
 
@@ -1052,8 +1108,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 36 tests en `tests/logic.test.mjs`, todos pasan con
-  `mise run test`.
+- Estado actual: 42 tests en `tests/logic.test.mjs`, todos pasan con
+  `mise run test` (más las comprobaciones de contrato de UI e instalación).
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
   ciclado de zonas, ocupación/Snap Assist, coerción de config, catálogo de
@@ -1065,7 +1121,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   completa, swap por defecto `TR ↔ BR`, block swap y evict desde `MAXIMIZED`),
   `assignmentRect`/`planResize` (expansión libre, límites de pantalla, cadena
   de vecinos, `minFrame`, `snapGap`, encogido, esquinas de dos ejes, ámbitos) y
-  `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre).
+  `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre),
+  `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
+  `progress >= 1`). El contrato QML de `tests/ui.test.mjs` comprueba la
+  animación de geometría, su cancelación/retarget y que el resize con ratón no
+  se anime.
 - Validado en sesión virtual KWin 6.3.6 (Wayland, pantalla virtual
   1280×720): carga del script, picker `Meta+Z` con selección de layout/zona y
   `Return`/`Escape`, apertura/cierre de picker por hover, arrastre a banda
@@ -1313,6 +1373,17 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   deshabilitado, impidiendo cerrar el selector con `Esc` y usar las teclas
   del picker. Las pruebas de contrato de `tests/ui.test.mjs` y
   `tests/install.test.mjs` cubren ambos extremos.
+
+- **Transiciones suaves de geometría (2026-12-20, issue #11):** sustituye la
+  escritura instantánea de `frameGeometry` en snap, transiciones `Super+flecha`,
+  swaps, `evict`, `unsnap`, restauraciones y resize con teclado por una
+  animación JS de 150 ms con `Easing.OutCubic` interpolando `frameGeometry` a
+  ~60 fps, con objetivo final exacto y reafirmación R13 posterior (sección
+  6.7). No se añade clave de configuración (valores fijos coherentes con el
+  overlay); el arrastre y el resize con ratón siguen siendo inmediatos. Se
+  sustituye la redacción de R13 y el flujo de `applySnap` para incluir la
+  animación y la espera de `POST_SNAP` a que termine. Añadidas `easeOutCubic`
+  y `animationRect` en `logic.js`.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 

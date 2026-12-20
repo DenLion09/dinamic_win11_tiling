@@ -12,6 +12,7 @@
 // decision are pure functions in ../code/logic.js.
 import QtQuick
 import QtQuick.Window as QuickWindow
+import QtCore
 import org.kde.kwin
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
@@ -59,6 +60,206 @@ PlasmaCore.Dialog {
         if (debugLog) {
             console.info("[dinamic-win11-tiling] " + message)
         }
+    }
+
+    function warn(message) {
+        console.warn("[dinamic-win11-tiling] " + message)
+    }
+
+    // ------------------------------------------------------------------
+    // Packaged bootstrap (sections 2 and 9.3)
+    //
+    // A KDE Store installation only drops the package under
+    // ~/.local/share/kwin/scripts; it cannot run scripts/install.sh. On the
+    // first load main.qml frees the six conflicting native shortcuts through
+    // KGlobalAccel's D-Bus API, records their previous values in
+    // native-arrow-shortcuts.ini and triggers the bundled restore-watch.sh
+    // once through an ephemeral systemd user unit. ShortcutHandlers are only
+    // instantiated once that takeover ends (shortcutsReady), so they register
+    // fresh without colliding with the native actions.
+    // ------------------------------------------------------------------
+    readonly property string scriptId: "dinamic-win11-tiling"
+    readonly property var nativeActions: [
+        "Window Quick Tile Left",
+        "Window Quick Tile Right",
+        "Window Quick Tile Top",
+        "Window Quick Tile Bottom",
+        "Window to Previous Screen",
+        "Window to Next Screen"
+    ]
+    property bool shortcutsReady: false
+    property int bootstrapIndex: 0
+    property string currentNativeAction: ""
+    property list<string> currentActionId: []
+    property list<int> clearShortcuts: []
+    property bool bootstrapError: false
+    property bool bootstrapFinished: false
+
+    function urlToPath(url) {
+        var text = String(url)
+        if (text.indexOf("file://") === 0) {
+            text = text.substring(7)
+            try {
+                text = decodeURIComponent(text)
+            } catch (e) {
+            }
+        }
+        return text
+    }
+
+    function joinUrl(base, suffix) {
+        return String(base).replace(/\/+$/, "") + "/" + suffix
+    }
+
+    readonly property string stateBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericStateLocation)
+    readonly property string configBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation)
+    readonly property string dataBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericDataLocation)
+    readonly property string homePath: urlToPath(StandardPaths.writableLocation(StandardPaths.HomeLocation))
+    readonly property string stateDirUrl: joinUrl(stateBaseUrl, scriptId)
+    readonly property string bootstrapIniUrl: stateDirUrl + "/bootstrap.ini"
+    readonly property string backupIniUrl: stateDirUrl + "/native-arrow-shortcuts.ini"
+    readonly property string watcherIniUrl: stateDirUrl + "/watcher.ini"
+    readonly property string bootstrapUnitUrl: joinUrl(configBaseUrl, "systemd/user/" + scriptId + "-bootstrap.service")
+
+    function nativeSlug(name) {
+        return String(name).replace(/ /g, "_")
+    }
+
+    function sequencesToIni(sequences) {
+        if (!sequences || !sequences.length)
+            return ""
+        var parts = []
+        for (var i = 0; i < sequences.length; i++) {
+            var seq = sequences[i]
+            if (!seq || seq.length < 4)
+                continue
+            parts.push(seq[0] + ":" + seq[1] + ":" + seq[2] + ":" + seq[3])
+        }
+        return parts.join(";")
+    }
+
+    function startBootstrap() {
+        var done = String(bootstrapState.value("done", "__missing__"))
+        if (done === "true") {
+            shortcutsReady = true
+            log("bootstrap already done; shortcuts enabled")
+            return
+        }
+        log("starting packaged bootstrap")
+        bootstrapIndex = 0
+        bootstrapError = false
+        bootstrapFinished = false
+        bootstrapTimeout.restart()
+        queryNextNativeAction()
+    }
+
+    function queryNextNativeAction() {
+        if (bootstrapFinished)
+            return
+        if (bootstrapIndex >= nativeActions.length) {
+            completeBootstrap(true)
+            return
+        }
+        currentNativeAction = nativeActions[bootstrapIndex]
+        currentActionId = ["kwin", currentNativeAction, "KWin", currentNativeAction]
+        nativeKeysCall.call()
+    }
+
+    function onNativeKeys(reply) {
+        if (bootstrapFinished)
+            return
+        var sequences = (reply && reply.length > 0 && reply[0]) ? reply[0] : []
+        var slug = nativeSlug(currentNativeAction)
+        var existing = String(backupState.value(slug, "__missing__"))
+        if (existing === "__missing__"
+                || (existing === "" && sequences.length > 0)) {
+            backupState.setValue(slug, sequencesToIni(sequences))
+            backupState.sync()
+        }
+        nativeClearCall.call()
+    }
+
+    function onNativeKeysFailed() {
+        if (bootstrapFinished)
+            return
+        warn("no se pudo consultar el atajo nativo «" + currentNativeAction + "»; se continúa.")
+        bootstrapError = true
+        advanceNativeAction()
+    }
+
+    function onNativeClearFinished() {
+        if (bootstrapFinished)
+            return
+        advanceNativeAction()
+    }
+
+    function onNativeClearFailed() {
+        if (bootstrapFinished)
+            return
+        warn("no se pudo liberar el atajo nativo «" + currentNativeAction + "».")
+        bootstrapError = true
+        advanceNativeAction()
+    }
+
+    function advanceNativeAction() {
+        bootstrapIndex += 1
+        queryNextNativeAction()
+    }
+
+    function completeBootstrap(success) {
+        if (bootstrapFinished)
+            return
+        bootstrapFinished = true
+        if (bootstrapTimeout.running)
+            bootstrapTimeout.stop()
+        if (success && !bootstrapError) {
+            bootstrapState.setValue("done", "true")
+            bootstrapState.setValue("mode", "takeover")
+            bootstrapState.sync()
+        } else {
+            warn("el aprovisionamiento inicial terminó con avisos; se reintentará en la próxima carga.")
+        }
+        shortcutsReady = true
+        triggerWatcherInstall()
+    }
+
+    function triggerWatcherInstall() {
+        if (String(bootstrapState.value("watcher", "__missing__")) === "triggered") {
+            log("watcher bootstrap already triggered")
+            return
+        }
+        bootstrapState.setValue("watcher", "triggered")
+        bootstrapState.sync()
+
+        var toolPath = urlToPath(joinUrl(dataBaseUrl,
+            "kwin/scripts/" + scriptId + "/contents/tools/restore-watch.sh"))
+        var systemdTool = toolPath
+        if (homePath && toolPath.indexOf(homePath + "/") === 0)
+            systemdTool = "%h" + toolPath.substring(homePath.length)
+        if (/\s/.test(systemdTool)) {
+            onWatcherUnavailable("la ruta del paquete contiene espacios")
+            return
+        }
+        bootstrapUnit.setValue("Description", "Install Dinamic Win11 Tiling shortcut restore watcher")
+        bootstrapUnit.sync()
+        bootstrapUnitService.setValue("Type", "oneshot")
+        bootstrapUnitService.setValue("ExecStart", "/bin/bash " + systemdTool + " install")
+        bootstrapUnitService.sync()
+        systemdReloadCall.call()
+    }
+
+    function onSystemdReloadFinished() {
+        systemdStartCall.call()
+    }
+
+    function onSystemdBootstrapFinished() {
+        log("watcher bootstrap unit started")
+    }
+
+    function onWatcherUnavailable(reason) {
+        warn("systemd de usuario no disponible (" + reason + "); el vigilante de restauración no se instaló.")
+        watcherState.setValue("installed", "unsupported")
+        watcherState.sync()
     }
 
     // ------------------------------------------------------------------
@@ -1926,6 +2127,7 @@ PlasmaCore.Dialog {
         } catch (e) {
         }
         console.info("[dinamic-win11-tiling] loaded, screens=" + Workspace.screens.length)
+        startBootstrap()
     }
 
     Component.onDestruction: {
@@ -2235,17 +2437,102 @@ PlasmaCore.Dialog {
             onFailed: root.log("KRunner call failed")
         }
 
-        // Meta+Z: selector for the active window.
-        ShortcutHandler {
-            name: "Dinamic Win11 Tiling: Show snap layouts"
-            text: "Dinamic Win11 Tiling: Show snap layouts"
-            sequence: "Meta+Z"
-            onActivated: root.dispatch("shortcut")
+        // Packaged bootstrap state files and D-Bus calls (section 9.3).
+        Settings {
+            id: bootstrapState
+            location: root.bootstrapIniUrl
+            category: "bootstrap"
+        }
+        Settings {
+            id: backupState
+            location: root.backupIniUrl
+            category: "native-shortcuts"
+        }
+        Settings {
+            id: watcherState
+            location: root.watcherIniUrl
+            category: "watcher"
+        }
+        Settings {
+            id: bootstrapUnit
+            location: root.bootstrapUnitUrl
+            category: "Unit"
+        }
+        Settings {
+            id: bootstrapUnitService
+            location: root.bootstrapUnitUrl
+            category: "Service"
+        }
+        DBusCall {
+            id: nativeKeysCall
+            service: "org.kde.kglobalaccel"
+            path: "/kglobalaccel"
+            dbusInterface: "org.kde.KGlobalAccel"
+            method: "shortcutKeys"
+            arguments: [ root.currentActionId ]
+            onFinished: function (reply) { root.onNativeKeys(reply) }
+            onFailed: root.onNativeKeysFailed()
+        }
+        DBusCall {
+            id: nativeClearCall
+            service: "org.kde.kglobalaccel"
+            path: "/kglobalaccel"
+            dbusInterface: "org.kde.KGlobalAccel"
+            method: "setForeignShortcut"
+            arguments: [ root.currentActionId, root.clearShortcuts ]
+            onFinished: root.onNativeClearFinished()
+            onFailed: root.onNativeClearFailed()
+        }
+        DBusCall {
+            id: systemdReloadCall
+            service: "org.freedesktop.systemd1"
+            path: "/org/freedesktop/systemd1"
+            dbusInterface: "org.freedesktop.systemd1.Manager"
+            method: "Reload"
+            onFinished: root.onSystemdReloadFinished()
+            onFailed: root.onWatcherUnavailable("Reload falló")
+        }
+        DBusCall {
+            id: systemdStartCall
+            service: "org.freedesktop.systemd1"
+            path: "/org/freedesktop/systemd1"
+            dbusInterface: "org.freedesktop.systemd1.Manager"
+            method: "StartUnit"
+            arguments: [ root.scriptId + "-bootstrap.service", "replace" ]
+            onFinished: root.onSystemdBootstrapFinished()
+            onFailed: root.onWatcherUnavailable("StartUnit falló")
+        }
+        Timer {
+            id: bootstrapTimeout
+            interval: 5000
+            repeat: false
+            onTriggered: {
+                if (!root.bootstrapFinished) {
+                    root.warn("tiempo de espera agotado durante el aprovisionamiento inicial.")
+                    root.bootstrapError = true
+                    root.completeBootstrap(false)
+                }
+            }
+        }
+
+        // Meta+Z: selector for the active window. Gated by shortcutsReady so
+        // it is not registered until the packaged bootstrap frees the native
+        // arrow shortcuts.
+        Instantiator {
+            active: root.shortcutsReady
+            model: 1
+
+            delegate: ShortcutHandler {
+                name: "Dinamic Win11 Tiling: Show snap layouts"
+                text: "Dinamic Win11 Tiling: Show snap layouts"
+                sequence: "Meta+Z"
+                onActivated: root.dispatch("shortcut")
+            }
         }
 
         // Super+arrow: directional window transitions (sections 6.1 / 6.4).
         Instantiator {
-            active: true
+            active: root.shortcutsReady
             model: root.transitionKeys
 
             delegate: ShortcutHandler {
@@ -2259,7 +2546,7 @@ PlasmaCore.Dialog {
 
         // Super+Shift+arrow: tiling resize with adjacent windows (section 6.5).
         Instantiator {
-            active: true
+            active: root.shortcutsReady
             model: root.resizeKeys
 
             delegate: ShortcutHandler {
@@ -2273,7 +2560,7 @@ PlasmaCore.Dialog {
 
         // Picker keys, registered only while the picker is open.
         Instantiator {
-            active: root.pickerVisible
+            active: root.shortcutsReady && root.pickerVisible
             model: root.pickerKeys
 
             delegate: ShortcutHandler {
@@ -2287,7 +2574,7 @@ PlasmaCore.Dialog {
 
         // Snap Assist digits 1..6, registered only while assist is open.
         Instantiator {
-            active: root.assistOpen
+            active: root.shortcutsReady && root.assistOpen
             model: ["1", "2", "3", "4", "5", "6"]
 
             delegate: ShortcutHandler {
@@ -2301,7 +2588,7 @@ PlasmaCore.Dialog {
 
         // Escape closes the assist or the picker.
         Instantiator {
-            active: root.pickerVisible || root.assistOpen
+            active: root.shortcutsReady && (root.pickerVisible || root.assistOpen)
             model: 1
 
             delegate: ShortcutHandler {

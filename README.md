@@ -34,12 +34,17 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 
 ## Requisitos
 
-- **Requisitos**: `gdbus` (GLib) para liberar/restaurar los atajos nativos y
-  limpiar las acciones del script en KGlobalAccel; `systemctl --user` (systemd
-  de usuario) para el vigilante que restaura los atajos nativos si el
-  complemento se elimina o desactiva fuera de `mise run uninstall`.
-- Sesión Wayland. El entorno de referencia del proyecto es Plasma 6.3.6 sobre
-  Wayland, con una pantalla y panel inferior.
+- **Sesión y paquete**: KDE Plasma 6 / KWin 6 sobre Wayland. La instalación
+  desde la KDE Store no necesita el repositorio ni `mise`.
+- **Dependencias de ejecución**: `gdbus` (GLib) para consultar, liberar y
+  restaurar los atajos nativos y limpiar las acciones del script en
+  `KGlobalAccel`; `systemctl --user` (systemd de usuario) para el vigilante que
+  restaura los atajos nativos al eliminar o desactivar el complemento; `bash`
+  para los ayudantes incluidos en `contents/tools/`. Se recomienda tener
+  `kwriteconfig6`/`kreadconfig6` (`kde-cli-tools`, presente en Plasma) para los
+  scripts de desarrollo y la escritura de `kwinrc` en el flujo de restauración.
+- El entorno de referencia del proyecto es Plasma 6.3.6 sobre Wayland, con una
+  pantalla y panel inferior.
 
 ## Diseños disponibles
 
@@ -165,7 +170,41 @@ ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 
 ## Instalación
 
-Desde la raíz del repositorio, con [mise](https://mise.jdx.dev/):
+### Desde la KDE Store (sin repositorio ni mise)
+
+Instala **Dinamic Win11 Tiling** desde la KDE Store (Ajustes del sistema →
+Scripts de KWin → Obtener nuevos scripts, o Discover) y actívalo en Scripts de
+KWin. El paquete es autónomo:
+
+- En la primera carga, `contents/ui/main.qml` detecta que falta
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/bootstrap.ini`,
+  consulta y libera por D-Bus los seis atajos nativos en conflicto, guarda sus
+  valores en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.ini`
+  y solo entonces registra los atajos propios del script (`Meta+Z`,
+  `Super+flecha`, etc.).
+- En esa misma primera carga pide a systemd de usuario que ejecute
+  `contents/tools/restore-watch.sh install` mediante una unidad efímera. El
+  ayudante copia los scripts de restauración a
+  `${XDG_DATA_HOME:-$HOME/.local/share}/dinamic-win11-tiling/` y activa el
+  vigilante `dinamic-win11-tiling-restore.path` + `.service`.
+- Si eliminas el complemento o lo desactivas desde Ajustes de KDE, el vigilante
+  descarga el script de KWin, da de baja sus acciones en `KGlobalAccel`,
+  restaura los atajos nativos, deja `dinamic-win11-tilingEnabled=false` si
+  faltan los archivos y limpia los marcadores y el propio vigilante. Si vuelves
+  a activar el complemento, la siguiente carga vuelve a aprovisionarlo desde
+  cero.
+- Si `systemctl --user` no está disponible o la ruta del paquete contiene
+  espacios, se registra un aviso en el diario y la restauración automática
+  queda deshabilitada; en ese caso ejecuta `contents/tools/native-arrows.sh
+  restore` antes de quitar el complemento.
+
+Los scripts del repositorio son solo para desarrollo (`mise run install`,
+`mise run uninstall`); no se necesitan en la instalación desde la Store.
+
+### Desde el repositorio (desarrollo)
+
+Con [mise](https://mise.jdx.dev/):
 
 ```bash
 mise run install              # instala y habilita el script
@@ -174,24 +213,26 @@ mise run install-keep-native  # conserva los atajos nativos de KWin
 mise run uninstall            # deshabilita, restaura los atajos nativos y elimina archivos
 ```
 
-Los scripts copian el script en
+Los scripts copian el paquete en
 `${XDG_DATA_HOME:-$HOME/.local/share}/kwin/scripts/dinamic-win11-tiling`,
 habilitan la clave `Plugins/dinamic-win11-tilingEnabled` en
-`${XDG_CONFIG_HOME:-$HOME/.config}/kwinrc` y piden a KWin que recargue la
-configuración. Si KWin no carga el script en caliente, reinicia la sesión o
-ejecuta `systemctl --user restart plasma-kwin_wayland.service`.
+`${XDG_CONFIG_HOME:-$HOME/.config}/kwinrc` y piden a KWin que recargue con
+`org.kde.kwin.Scripting.start` (ya no se usa `org.kde.KWin.reconfigure`). Si
+KWin no carga el script en caliente, reinicia la sesión o ejecuta
+`systemctl --user restart plasma-kwin_wayland.service`.
 
-Por defecto, `install.sh` también libera seis atajos nativos de KWin que
+Por defecto, `install.sh` también libera los seis atajos nativos de KWin que
 ocupan las mismas teclas que el script: `Window Quick Tile
 Left/Right/Top/Bottom` (`Meta+←/→/↑/↓`) y `Window to
 Previous/Next Screen` (`Meta+Shift+←/→`). Guarda sus valores previos en
-`${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.tsv`
+`${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.ini`
 y `uninstall.sh` los restaura. Solo se tocan esas seis acciones; el tileo
 nativo por arrastre a bordes y los botones de maximizar/restaurar siguen
-igual.
+igual. Las instalaciones anteriores con `native-arrow-shortcuts.tsv` siguen
+siendo compatibles: sus valores se leen y restauran igual.
 
 La instalación también limpia las acciones previas propias del script en
-KGlobalAccel antes de recargarlo, para que `Super+flecha`,
+`KGlobalAccel` antes de recargarlo, para que `Super+flecha`,
 `Super+Shift+flecha`, `Meta+Z` y las teclas del selector se registren con la
 secuencia declarada aunque `kglobalshortcutsrc` tuviera entradas `none`.
 Además instala un vigilante de usuario de systemd
@@ -199,8 +240,9 @@ Además instala un vigilante de usuario de systemd
 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`): si eliminas o desactivas
 el complemento desde Ajustes de KDE o borras sus archivos sin usar
 `mise run uninstall`, el vigilante descarga el script, limpia su estado y
-restaura los atajos nativos. Si vuelves a habilitarlo después por Ajustes,
-repites `mise run install` para recuperar la gestión de atajos.
+restaura los atajos nativos. Al volver a activarlo desde Ajustes, `main.qml`
+repite el aprovisionamiento (toma de atajos y vigilante) como en una
+instalación nueva.
 
 Para conservar los atajos nativos y reasignar los del script a mano:
 
@@ -219,14 +261,16 @@ KDE.
 - Las asignaciones de zonas no se conservan si se recarga el script: las
   ventanas se quedan donde están, pero dejan de estar registradas.
 - Los atajos `Super` + flechas y `Super+Shift` + `←/→` coinciden con atajos
-  nativos de KWin. `install.sh` los libera por defecto y `uninstall.sh` los
-  restaura; si usas `--keep-native-arrows`, reasígnalos en la configuración
-  de atajos de KDE.
-- Si desactivas y vuelves a activar el complemento desde Ajustes de KDE sin
-  ejecutar `mise run install`, el vigilante restaurará los atajos nativos al
-  desactivar y no volverá a liberarlos al reactivar; ejecuta la instalación
-  para recuperar la gestión de atajos. Si el gestor de usuario de systemd no
-  está disponible, elimina el complemento con `mise run uninstall`.
+  nativos de KWin. Tanto la instalación desde la Store como `install.sh` los
+  liberan por defecto y el vigilante/`uninstall.sh` los restaura; si usas
+  `--keep-native-arrows`, reasígnalos en la configuración de atajos de KDE.
+- Si desactivas y vuelves a activar el complemento desde Ajustes de KDE, el
+  vigilante restaura los atajos nativos al desactivar y `main.qml` vuelve a
+  tomarlos al reactivar. Si habías usado `--keep-native-arrows`, ejecuta de
+  nuevo `mise run install-keep-native` tras reactivarlo. Si el gestor de
+  usuario de systemd no está disponible, no hay restauración automática:
+  ejecuta `contents/tools/native-arrows.sh restore` antes de eliminar el
+  complemento o usa `mise run uninstall`.
 - La barra de acción global (ranuras no básicas) y las transiciones de
   pantalla completa quedan para una iteración posterior.
 - Si tienes instalado el script antiguo `win11-snap-overlay`, ambos usan

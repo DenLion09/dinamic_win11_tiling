@@ -69,6 +69,19 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   instala y la restauración al desinstalar queda degradada (requiere
   `contents/tools/native-arrows.sh restore` del paquete instalado antes de
   eliminarlo o repetir la operación con systemd disponible).
+- **Matriz de compatibilidad (2026-12-21, prioridad 3 de la auditoría):**
+
+  | Entorno | Estado |
+  |---|---|
+  | KDE Plasma 6.3.6 / KWin 6.3.6 sobre Wayland | Referencia y soportado (validado en sesión virtual y pruebas) |
+  | Otras versiones de Plasma 6 / KWin 6 sobre Wayland | Esperado; no validado en vivo en esta iteración |
+  | Plasma 5 / KWin 5 o sesión X11 | No soportado (el script usa Wayland/Plasma 6) |
+  | Sin `systemd --user` | Degradado: sin vigilante automático; restauración manual con `native-arrows.sh restore` |
+  | Sin `gdbus` | Degradado: los ayudantes de atajos fallan con aviso; el aprovisionamiento inicial de `main.qml` sigue |
+  | Sin `bash` 4+ | No soportado por los ayudantes (usan arrays y `mapfile`) |
+  | Sin `kwriteconfig6`/`kreadconfig6` | `install.sh` exige `kwriteconfig6`; `native-arrows.sh` tiene respaldo parcial con `awk`/INI |
+  | Multimonitor con orígenes positivos/negativos, tamaños impares y pantallas pequeñas | Lógica cubierta con pruebas puras; escalado mixto/DPI fraccional pendiente de validación en vivo |
+  | Idiomas distintos del español | No soportado aún: textos de UI/KCM y avisos solo en español, sin catálogos i18n (seguimiento pendiente) |
 - Flujo gitflow: remoto `origin` en GitHub (`DenLion09/dinamic_win11_tiling`) y
   `gh` autenticado; ramas de trabajo `feature/*` desde `develop` y Pull
   Request hacia `develop`, sin commits en `main`/`develop`.
@@ -134,8 +147,9 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
     ya cargado ni ejecuta `uninstall.sh`, dejando los atajos nativos liberados
     y `kwinrc` con `Enabled=true` huérfano. Por eso el paquete instala por sí
     mismo el vigilante de usuario de systemd `dinamic-win11-tiling-restore.path`
-    + `.service`, que vigila el directorio de scripts de KWin y `kwinrc`; al
-    desaparecer el complemento o quedar `dinamic-win11-tilingEnabled=false`
+    + `.service`, que vigila únicamente el directorio del paquete y `kwinrc`
+    (no todo `kwin/scripts`); al desaparecer el complemento o quedar
+    `dinamic-win11-tilingEnabled=false`
     ejecuta `native-arrows.sh auto-restore` (descarga forzada, limpieza de
     acciones del script, restauración de atajos nativos, `Enabled=false` si
     faltan los archivos y retirada del vigilante y de los marcadores de
@@ -574,6 +588,14 @@ y Snap Assist) es ortogonal al grafo directo:
   robada, pasa a `FLOATING`. Al minimizar no ocupa hueco para Snap Assist. La
   reserva nunca deja la zona inutilizable para otras ventanas: no cuenta como
   ocupación y cualquier snap que use esa ranura la desplaza (R8).
+- **Restaurar una maximizada/fullscreen minimizada:** si una ventana
+  maximizada o en fullscreen se minimiza y luego se restaura, conserva el
+  estado suspendido y no recibe geometría de ranura mientras siga maximizada o
+  en fullscreen. La asignación solo se reengancha o se retira cuando la
+  ventana deja de estar suspendida (R7). Si al reenganchar `lastSlot` hay una
+  reserva minimizada que lo solapa, la reserva se desplaza y elimina (la
+  minimizada sigue minimizada y sin geometría), de modo que nunca quedan dos
+  asignaciones sobre la misma ranura (R3/R8).
 
 ### 6.4 Intercambio de ventanas por defecto
 
@@ -603,6 +625,11 @@ ejecuta con la **misma tecla de transición**, sin modificador adicional
   reciben. Cada una conserva su `restoreRect` (R5); las geometrías se reafirman
   con R13.
 - **Destino libre:** si `B` no está ocupada, se aplica la transición normal.
+- **Ámbito:** la planificación de snap y de intercambio (1-a-1, bloque o
+  evict) solo considera asignaciones de la misma pantalla y escritorio que la
+  ventana enfocada (`screenName`, `desktopId`). Asignaciones de otro ámbito se
+  ignoran por completo: no ocupan el destino, no se intercambian, no se
+  desalojan y sus reservas minimizadas no se desplazan.
 - **Destino con reserva minimizada:** no hay intercambio con una ventana
   minimizada; se aplica R8 (la reserva se libera si el snap la ocupa).
 - **Destino subdividido — swap de bloque (1 ↔ N) (resuelto, pregunta 2):** si
@@ -788,6 +815,34 @@ zonas.
   animaciones y escrituras pendientes. Cancelar/restaurar un resize con ratón
   escribe el snapshot de forma inmediata, sin animación.
 
+### 6.8 Eficiencia de sondeo y escritura
+
+- **Sondeo de hover (idle):** el temporizador de hover sigue a 50 ms para
+  reaccionar al botón de maximizar, pero si el cursor no cambió de posición, no
+  cambió el estado de UI/hover y no hubo invalidación por eventos de
+  ventana/configuración/entorno/geometría, se omite el recorrido de
+  `Workspace.stackingOrder` y el cálculo de `maximizeButtonRect`. El candidato
+  se reevalúa al moverse el cursor o ante cambios de ventana/configuración,
+  entorno o estado. Con el selector visible, el hit-test de tarjetas reutiliza
+  una sola transformación global del contenedor en lugar de llamar a
+  `mapToGlobal` por cada tarjeta en cada tick.
+- **Redimensionado con ratón:** el temporizador de 16 ms y la señal
+  `interactiveMoveResizeStepped` comparten `onResizeTick`; la sesión recuerda
+  la última posición del cursor procesada y omite el tick si no cambió, de modo
+  que dos disparos con el mismo cursor no repiten `planResize` ni las
+  escrituras de geometría. El temporizador se conserva como respaldo de la
+  señal.
+- **Reafirmación R13 condicional:** en cada pasada pendiente se limpia
+  `tile`/`maximizeMode` como antes, pero solo se escribe `frameGeometry` si la
+  geometría actual difiere del objetivo (tolerancia 0,5 px). Se evitan
+  escrituras redundantes cuando la ventana ya está en su sitio; la primera
+  escritura de la operación y las animaciones conservan su flujo exacto.
+- **Restauración de atajos nativos en lote:** `restore` aplica primero los
+  respaldos de las seis acciones y luego verifica su aplicación en una única
+  ventana de hasta 50 comprobaciones × 0,2 s (10 s totales), en lugar de hasta
+  50 intentos por acción (hasta 60 s). Reintenta `setForeignShortcutKeys` solo
+  para las acciones pendientes y conserva el respaldo/TSV de las que fallen.
+
 ## 7. Reglas para ventanas en zonas (R1–R18)
 
 Cada ventana zonificada guarda una asignación:
@@ -829,7 +884,11 @@ registro.
   ocupación.
 - **R4. Resolver un snap (`resolveSnap(W, S, contexto)`).** Antes de aplicar
   nada se comprueba que `S` cumple el tamaño mínimo de `W`; si no, se rechaza
-  y todo queda como estaba.
+  y todo queda como estaba. La resolución de `planSnap`/`planTransition`
+  acepta un ámbito opcional `(screenName, desktopId)` y, si se omite, lo
+  deriva de la asignación de la ventana enfocada; las asignaciones de otra
+  pantalla/escritorio no se consideran ocupantes, no se intercambian ni se
+  desalojan.
 
   | Caso | Condición | Resultado |
   |---|---|---|
@@ -1089,11 +1148,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   componente `kwin` (manifiesto propio, claves de `kglobalshortcutsrc` y
   `allActionsForComponent`) para que se registren *fresh* con su secuencia
   declarada y no hereden `none` persistidos por `Autoloading`; `restore`
-  reintenta hasta que el script descargado libera las teclas, conserva el
-  respaldo si el atajo no se pudo recuperar y elimina el marcador
-  `bootstrap.ini`; `auto-restore` comprueba tras una pausa breve si faltan los
-  archivos del script o `dinamic-win11-tilingEnabled` es `false`, descarga el
-  script con `unloadScript`, llama a `reset-script`, restaura los nativos, deja
+  aplica los respaldos en lote y verifica/reintenta las acciones pendientes en
+  una sola ventana acotada de hasta 10 s, conserva el respaldo si el atajo no
+  se pudo recuperar y elimina el marcador `bootstrap.ini`; `auto-restore`
+  comprueba tras una pausa breve si faltan los archivos del script o
+  `dinamic-win11-tilingEnabled` es `false`, descarga el script con
+  `unloadScript`, llama a `reset-script`, restaura los nativos, deja
   `Enabled=false` si faltan los archivos y retira el vigilante y los
   marcadores de aprovisionamiento.
 - `contents/tools/restore-watch.sh` (con `install` y `remove`): copia
@@ -1103,8 +1163,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   instala/retira las unidades de usuario
   `dinamic-win11-tiling-restore.path` + `.service` en
   `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`; la unidad `.path` vigila
-  el directorio `kwin/scripts` y `kwinrc`, y el servicio ejecuta
-  `native-arrows.sh auto-restore`. Retira además la unidad efímera
+  únicamente el directorio del paquete (`$DEST`) y `kwinrc` —no el directorio
+  completo `kwin/scripts`— para no reaccionar a otros scripts de KWin; el
+  servicio ejecuta `native-arrows.sh auto-restore`. Se comprobó que
+  `PathChanged=$DEST` dispara tanto ante cambios internos como al borrar el
+  directorio. Retira además la unidad efímera
   `dinamic-win11-tiling-bootstrap.service`. Si `systemctl --user` falla se avisa
   sin abortar la instalación y se marca `watcher.ini` como `unsupported`.
 - Aprovisionamiento empaquetado en `contents/ui/main.qml`:
@@ -1161,15 +1224,20 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 38 tests en `tests/logic.test.mjs`, 6 de contrato de UI en
-  `tests/ui.test.mjs` y 6 de instalación/empaquetado en
-  `tests/install.test.mjs`; 50 en total, todos pasan con `mise run test`.
+- Estado actual: 41 tests en `tests/logic.test.mjs`, 8 de contrato de UI en
+  `tests/ui.test.mjs` y 7 de instalación/empaquetado en
+  `tests/install.test.mjs`; 56 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
-  impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
+  impares y orígenes de monitor negativos/mixtos con huecos, huecos,
+  `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
   ciclado de zonas, ocupación/Snap Assist, coerción de config, catálogo de
   ranuras canónicas y solapes, `planSnap` (libre, no-op, rechazo por mínimo,
   swap 1-a-1 con y sin rect redimensionado, evict, reservas minimizadas
-  desplazadas, swap de bloque 1 ↔ N y fallback), `postSnapDecision`
+  desplazadas, swap de bloque 1 ↔ N y fallback; filtrado por
+  pantalla/escritorio en snap, swap de bloque y transiciones),
+  `planSuspendedRestore` (reenganche de `lastSlot` desplazando reservas
+  minimizadas del mismo ámbito y desacople si está ocupado o sin `lastSlot`),
+  `postSnapDecision`
   (KRunner en ventana única, menú de huecos con/sin candidatas y primer
   acople), `slotState`/`layoutZoneForSlot`/`planTransition` (tabla direccional
   completa, swap por defecto `TR ↔ BR`, block swap y evict desde `MAXIMIZED`),
@@ -1179,10 +1247,14 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
   `progress >= 1`). El contrato QML de `tests/ui.test.mjs` comprueba la
   animación de geometría, su cancelación/retarget, que el resize con ratón no
-  se anime y el contrato del aprovisionamiento empaquetado (`DBusCall` a
+  se anime, el cableado del ámbito y la restauración suspendida en `main.qml`
+  y el contrato del aprovisionamiento empaquetado (`DBusCall` a
   `KGlobalAccel`, respaldo INI, `shortcutsReady` en todos los
   `ShortcutHandler`, unidad efímera con `/bin/bash` y aviso por systemd no
-  disponible). `tests/install.test.mjs` valida el flujo empaquetado con el
+  disponible), las optimizaciones de eficiencia (caché de hover, hit-test de
+  tarjetas con una transformación, deduplicación de ticks de resize y
+  reafirmación condicional) y la restauración de atajos en lote con ventana
+  acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
   paquete copiado a `~/.local/share/kwin/scripts/` y herramientas simuladas
   (`gdbus`, `kwriteconfig6`, `kreadconfig6`, `systemctl`): ayudantes
   autocontenidos en `contents/tools/`, ausencia de `qdbus6`/`dbus-send`,
@@ -1190,7 +1262,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   del paquete, degradación con aviso si systemd de usuario no está disponible,
   restauración por `auto-restore` al eliminar o desactivar el complemento
   desde Ajustes (limpieza de atajos, acciones del script, marcadores y
-  archivos) y lectura de respaldos TSV heredados.
+  archivos), la vigilancia acotada a `$DEST`/`kwinrc` y la restauración en
+  lote de atajos con fallo acotado que conserva el respaldo, y la lectura de
+  respaldos TSV heredados.
 - Validado en sesión virtual KWin 6.3.6 (Wayland, pantalla virtual
   1280×720): carga del script, picker `Meta+Z` con selección de layout/zona y
   `Return`/`Escape`, apertura/cierre de picker por hover, arrastre a banda
@@ -1492,6 +1566,27 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     paquete copiado y aprovisionamiento, y desinstalación tipo KCM con
     `auto-restore`) con `gdbus`, `kwriteconfig6`, `kreadconfig6` y
     `systemctl` simulados.
+- **Primer corte de la auditoría (2026-12-21, issue #17):** la planificación de
+  `planSnap`/`planGroupSwap`/`planTransition` filtra por ámbito
+  `(screenName, desktopId)` para no desalojar ni intercambiar ventanas de otra
+  pantalla/escritorio (R2/R4/§6.4). Al salir de fullscreen/maximizado,
+  `lastSlot` sigue considerándose libre frente a reservas minimizadas, pero
+  estas se desplazan y eliminan al reenganchar la ventana (R3/R7/R8/§6.3).
+  Restaurar una ventana minimizada que sigue maximizada/fullscreen no escribe
+  geometría de ranura. Se añade `planSuspendedRestore` en `logic.js` para
+  cubrir ambos flujos con pruebas puras.
+- **Segundo corte de la auditoría: eficiencia y portabilidad (2026-12-21,
+  prioridades 1 y 3):** se añade el sondeo de hover con caché/invalidación por
+  eventos y hit-test de tarjetas con una sola transformación global; se
+  deduplica `onResizeTick` por última posición de cursor en la sesión de
+  resize; la reafirmación R13 solo escribe cuando la geometría difiere del
+  objetivo; y `native-arrows.sh restore` aplica respaldos en lote y verifica
+  en una ventana única de hasta 10 s. El vigilante systemd deja de vigilar
+  `$SCRIPTS_DIR` y se limita a `$DEST` y `kwinrc`. Se documenta la matriz de
+  compatibilidad y la limitación de i18n en §2/README y se añaden validaciones
+  puras para orígenes negativos, pantallas pequeñas y bandas estrechas. La
+  duración configurable de animación, la caché de `minFrameSize` y el fixture
+  rápido de pruebas de instalación quedan separados en la issue #19.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1567,4 +1662,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ### Pendientes
 
-Ninguna. No hay preguntas abiertas que bloqueen la implementación.
+No hay preguntas abiertas que bloqueen la implementación.
+
+- **Issue #19 (prioridad 2 de la auditoría de rendimiento):** animación de
+  geometría configurable o respeto de la velocidad de animación de KDE, caché
+  de `minFrameSize` por sesión/tick y fixture rápido para las pruebas de
+  instalación.
+- **Seguimiento de la prioridad 3:** i18n de la interfaz/KCM y avisos
+  (actualmente solo en español, sin catálogos) y validación en vivo de
+  multimonitor con DPI mixto/escalado fraccional.

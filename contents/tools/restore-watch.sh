@@ -68,7 +68,8 @@ EOF
 Description=Watch Dinamic Win11 Tiling KWin script removal
 
 [Path]
-PathChanged=$SCRIPTS_DIR
+# Scope to the package directory and kwinrc; PathChanged=$DEST also fires when
+# the directory is removed. Watching kwin/scripts would fire for other scripts.
 PathChanged=$DEST
 PathChanged=$CONFIG_HOME/kwinrc
 Unit=$ID-restore.service

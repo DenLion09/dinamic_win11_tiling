@@ -209,6 +209,10 @@ function runGdbus() {
             return;
         }
         case "setForeignShortcutKeys": {
+            if (process.env.FAKE_KGLOBALACCEL_STUCK === "1") {
+                process.stdout.write("()\n");
+                return;
+            }
             const name = parseActionName(args[0]);
             data.actions[name] = parseKeysLiteral(args[1]);
             saveJson("kglobalaccel.json", data);

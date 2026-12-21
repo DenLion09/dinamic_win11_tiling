@@ -87,11 +87,15 @@ function copyPackage(e) {
     return dest;
 }
 
-function run(e, script, args = [], extraEnv = {}) {
-    const result = spawnSync("bash", [script, ...args], {
+function runRaw(e, script, args = [], extraEnv = {}) {
+    return spawnSync("bash", [script, ...args], {
         env: { ...e.env, ...extraEnv },
         encoding: "utf8",
     });
+}
+
+function run(e, script, args = [], extraEnv = {}) {
+    const result = runRaw(e, script, args, extraEnv);
     assert.equal(
         result.status,
         0,
@@ -172,6 +176,10 @@ test("runtime helpers ship in the package and scripts stop using qdbus6/dbus-sen
     assert.match(nativeArrowsSh, /STATE_INI=.*native-arrow-shortcuts\.ini/);
     assert.match(nativeArrowsSh, /STATE_TSV=.*native-arrow-shortcuts\.tsv/);
     assert.match(nativeArrowsSh, /start-script\)/);
+    assert.match(nativeArrowsSh, /max_attempts="\$\{DINAMIC_RESTORE_ATTEMPTS:-50\}"/);
+    assert.doesNotMatch(nativeArrowsSh, /for \(\(attempt = 1; attempt <= 50; attempt\+\+\)\); do/);
+    assert.doesNotMatch(restoreWatchSh, /PathChanged=\$SCRIPTS_DIR/);
+    assert.match(restoreWatchSh, /PathChanged=\$DEST/);
 });
 
 test("install --replace-old clears legacy win11-snap-overlay shortcuts", () => {
@@ -211,6 +219,15 @@ test("store package bootstraps its watcher and KCM removal restores shortcuts", 
     assert.ok(
         serviceText.includes(`ExecStart=/bin/bash "${helperDir}/native-arrows.sh" auto-restore`),
         "service unit must run the copied helper, not the repository"
+    );
+    const pathText = fs.readFileSync(pathUnit, "utf8");
+    assert.ok(
+        pathText.includes(`PathChanged=${dest}`),
+        "path unit must watch the package directory"
+    );
+    assert.ok(
+        !pathText.includes(`PathChanged=${path.dirname(dest)}\n`),
+        "path unit must not watch the whole kwin/scripts directory"
     );
     assert.ok(fs.existsSync(path.join(helperDir, "native-arrows.sh")));
     assert.ok(fs.existsSync(path.join(helperDir, "restore-watch.sh")));
@@ -319,6 +336,55 @@ test("legacy TSV backups are still restored", (t) => {
         assert.deepEqual(kg.actions[name], DEFAULT_NATIVE_KEYS[name]);
     }
     assert.equal(fs.existsSync(path.join(stateDir, "native-arrow-shortcuts.tsv")), false);
+});
+
+test("native shortcut restore batches pending actions inside one bounded window", (t) => {
+    const e = makeEnvironment(t);
+    const dest = copyPackage(e);
+    const stateDir = path.join(e.xdgState, "dinamic-win11-tiling");
+    fs.mkdirSync(stateDir, { recursive: true });
+    const cleared = {};
+    for (const name of NATIVE_NAMES) {
+        cleared[name] = [];
+    }
+    fs.writeFileSync(
+        path.join(e.fakeState, "kglobalaccel.json"),
+        JSON.stringify({ actions: cleared, unregistered: [] })
+    );
+    const iniFile = path.join(stateDir, "native-arrow-shortcuts.ini");
+    const before = "[native-shortcuts]\nWindow_Quick_Tile_Left=285212690:0:0:0\n";
+    fs.writeFileSync(iniFile, before);
+    fs.writeFileSync(
+        path.join(stateDir, "bootstrap.ini"),
+        "[bootstrap]\ndone=true\nmode=takeover\n"
+    );
+
+    const result = runRaw(
+        e,
+        path.join(dest, "contents/tools/native-arrows.sh"),
+        ["restore"],
+        {
+            FAKE_KGLOBALACCEL_STUCK: "1",
+            DINAMIC_RESTORE_ATTEMPTS: "2",
+            DINAMIC_RESTORE_INTERVAL: "0",
+        }
+    );
+    assert.equal(result.status, 1, "stuck KGlobalAccel must fail restore");
+    assert.match(result.stderr, /no se pudo restaurar/);
+    assert.equal(
+        fs.readFileSync(iniFile, "utf8"),
+        before,
+        "restore must preserve backups when an action cannot be recovered"
+    );
+    assert.ok(
+        fs.existsSync(path.join(stateDir, "bootstrap.ini")),
+        "bootstrap marker must remain for a retry"
+    );
+    const setCalls = readCalls(e).filter((call) => call.tool === "gdbus"
+        && call.argv.some((arg) => arg.endsWith("setForeignShortcutKeys")));
+    // Initial apply + one re-apply pass (attempt 2 only verifies) for 1 action.
+    assert.equal(setCalls.length, 2,
+        "pending actions must be retried as a batch, not 50 times per action");
 });
 
 test("watcher install degrades with a warning when systemd user is unavailable", (t) => {

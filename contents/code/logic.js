@@ -531,18 +531,22 @@ function mapSlotInto(inner, from, to) {
 // and each visible occupant gets its relative position mapped into the
 // focused window's previous canonical slot. Returns a plan or null when any
 // condition fails (caller falls back to R4).
-function planGroupSwap(assignments, focusedWindow, targetSlot, minFrame, area, gap) {
+function planGroupSwap(assignments, focusedWindow, targetSlot, minFrame, area, gap, scope) {
     var target = normalizeSlot(targetSlot);
-    var mine = assignmentOf(assignments, focusedWindow);
+    var list = assignments || [];
+    var mine = assignmentOf(list, focusedWindow);
     if (!target || !mine || mine.resized || mine.reservedMinimized || mine.suspended) {
         return null;
     }
-    var list = assignments || [];
+    var activeScope = scope || mine;
     var occupants = [];
     var i;
     for (i = 0; i < list.length; i++) {
         var a = list[i];
         if (!a || a.window === focusedWindow || a.reservedMinimized || a.suspended) {
+            continue;
+        }
+        if (activeScope && !sameScope(a, activeScope)) {
             continue;
         }
         if (slotsOverlap(a.slot, target)) {
@@ -604,22 +608,22 @@ function planGroupSwap(assignments, focusedWindow, targetSlot, minFrame, area, g
 // `minFrame` accepts {width, height} or a function (window, slot). `area`
 // and `gap` enable the minimum-size checks and the resized-rect handling;
 // when omitted only the slot grid is used.
-function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
+function planSnap(assignments, window, targetSlot, minFrame, area, gap, scope) {
     var target = normalizeSlot(targetSlot);
     if (!target) {
         return { type: "reject", reason: "slot" };
     }
     var list = assignments || [];
-    var mine = null;
+    var mine = assignmentOf(list, window);
+    var activeScope = scope || mine;
     var occupants = [];
     var reservations = [];
     for (var i = 0; i < list.length; i++) {
         var a = list[i];
-        if (!a) {
+        if (!a || a.window === window) {
             continue;
         }
-        if (a.window === window) {
-            mine = a;
+        if (activeScope && !sameScope(a, activeScope)) {
             continue;
         }
         if (!a.slot || a.suspended) {
@@ -667,7 +671,7 @@ function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
             displacedReservations: reservations
         };
     }
-    var block = planGroupSwap(assignments, window, target, minFrame, area, gap);
+    var block = planGroupSwap(assignments, window, target, minFrame, area, gap, activeScope);
     if (block) {
         block.displacedReservations = reservations;
         return block;
@@ -677,6 +681,55 @@ function planSnap(assignments, window, targetSlot, minFrame, area, gap) {
         moves: [{ window: window, slot: target }],
         evicted: occupants,
         previous: mine,
+        displacedReservations: reservations
+    };
+}
+
+// Decide what to do with a suspended assignment (maximized/fullscreen) when
+// the window leaves that state (R7/R8). Returns:
+//   { type: "none" }
+//   { type: "detach", assignment, displacedReservations: [] }
+//   { type: "reattach", assignment, slot, displacedReservations }
+// Active occupants of another scope are ignored; overlapping minimized
+// reservations in the same scope are displaced when `lastSlot` is reclaimed.
+function planSuspendedRestore(assignments, window, area, gap) {
+    var list = assignments || [];
+    var a = assignmentOf(list, window);
+    if (!a || !a.suspended) {
+        return { type: "none" };
+    }
+    var slot = normalizeSlot(a.lastSlot);
+    if (!slot) {
+        return { type: "detach", assignment: a, displacedReservations: [] };
+    }
+    var blocked = false;
+    var reservations = [];
+    for (var i = 0; i < list.length; i++) {
+        var x = list[i];
+        if (!x || x === a || !x.slot) {
+            continue;
+        }
+        if (!sameScope(x, a) || x.suspended) {
+            continue;
+        }
+        if (x.reservedMinimized) {
+            if (assignmentOverlaps(x, slot, area, gap)) {
+                reservations.push(x);
+            }
+            continue;
+        }
+        if (assignmentOverlaps(x, slot, area, gap)) {
+            blocked = true;
+            break;
+        }
+    }
+    if (blocked) {
+        return { type: "detach", assignment: a, displacedReservations: [] };
+    }
+    return {
+        type: "reattach",
+        assignment: a,
+        slot: slot,
         displacedReservations: reservations
     };
 }
@@ -1115,7 +1168,7 @@ function layoutZoneForSlot(slot) {
 //   `from` and `targetSlot` attached when the transition targets a slot.
 // The occupied destination follows planSnap's default swap / block swap /
 // R4 fallback: no extra modifier is ever needed.
-function planTransition(assignments, focusedWindow, direction, state, minFrame, area, gap) {
+function planTransition(assignments, focusedWindow, direction, state, minFrame, area, gap, scope) {
     var dir = normalizeDirection(direction);
     if (!dir) {
         return { type: "noop", reason: "direction" };
@@ -1170,7 +1223,7 @@ function planTransition(assignments, focusedWindow, direction, state, minFrame, 
     if (!targetSlot) {
         return { type: "noop", reason: "state", from: current };
     }
-    var plan = planSnap(list, focusedWindow, targetSlot, minFrame, area, gap);
+    var plan = planSnap(list, focusedWindow, targetSlot, minFrame, area, gap, scope || mine);
     plan.from = current;
     plan.targetSlot = targetSlot;
     return plan;

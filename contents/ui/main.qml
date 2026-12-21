@@ -66,6 +66,12 @@ PlasmaCore.Dialog {
         console.warn("[dinamic-win11-tiling] " + message)
     }
 
+    // Invalidates the cached hover candidate after window, geometry or
+    // environment changes (section 6.8).
+    function invalidateHoverPoll() {
+        hoverPollDirty = true
+    }
+
     // ------------------------------------------------------------------
     // Packaged bootstrap (sections 2 and 9.3)
     //
@@ -367,6 +373,15 @@ PlasmaCore.Dialog {
     readonly property bool limitHintVisible: limitHint !== null
     property var resizeSession: null
     readonly property bool resizeActive: resizeSession !== null
+
+    // Hover poll cache (section 6.8): the 50 ms timer still ticks, but the
+    // stackingOrder scan and button hit-test are skipped while cursor, state
+    // and hoverEnabled are unchanged and no event invalidated the candidate.
+    property var hoverPollX: null
+    property var hoverPollY: null
+    property string hoverPollState: ""
+    property bool hoverPollEnabled: true
+    property bool hoverPollDirty: true
 
     readonly property int assistCardW: 140
     readonly property int assistCardH: 100
@@ -706,6 +721,7 @@ PlasmaCore.Dialog {
 
     function writeSnapGeometry(window, rect, passes, animate) {
         if (!window || window.deleted) return false
+        invalidateHoverPoll()
         var target = plainRect(rect)
         cancelPending(window)
         clearNativeGeometryState(window)
@@ -765,6 +781,7 @@ PlasmaCore.Dialog {
             var c = completed[j]
             queueReassert(c.window, c.to, c.passes)
         }
+        if (completed.length > 0) invalidateHoverPoll()
     }
 
     // Complete every in-flight animation immediately (screen/desktop change).
@@ -772,6 +789,7 @@ PlasmaCore.Dialog {
         if (geometryAnimations.length === 0) return
         var list = geometryAnimations
         geometryAnimations = []
+        invalidateHoverPoll()
         for (var i = 0; i < list.length; i++) {
             var a = list[i]
             var w = a.window
@@ -789,7 +807,15 @@ PlasmaCore.Dialog {
             var p = pendingWrites[i]
             if (!p.window || p.window.deleted) continue
             clearNativeGeometryState(p.window)
-            setFrameGeometry(p.window, p.rect)
+            var current = null
+            try {
+                current = plainRect(p.window.frameGeometry)
+            } catch (e) {
+                current = null
+            }
+            if (!current || !Logic.rectsNearlyEqual(current, p.rect, 0.5)) {
+                setFrameGeometry(p.window, p.rect)
+            }
             p.remaining -= 1
             if (p.remaining > 0) keep.push(p)
         }
@@ -801,6 +827,7 @@ PlasmaCore.Dialog {
     // Window connections and lifecycle
     // ------------------------------------------------------------------
     function connectWindow(window) {
+        invalidateHoverPoll()
         if (!window || window.pid === -1) return
         if (knownWindows.indexOf(window) >= 0) return
         knownWindows = knownWindows.concat([window])
@@ -837,6 +864,7 @@ PlasmaCore.Dialog {
     }
 
     function onWindowMinimizedChanged(w) {
+        invalidateHoverPoll()
         var a = Logic.assignmentOf(assignments, w)
         if (!a) return
         if (w.minimized) {
@@ -847,6 +875,12 @@ PlasmaCore.Dialog {
             }
         } else if (a.reservedMinimized) {
             a.reservedMinimized = false
+            // A minimized maximized/fullscreen window comes back still
+            // suspended; do not write slot geometry until it unsuspends.
+            if (a.suspended || w.fullScreen || w.maximizeMode !== 0) {
+                log("minimized reservation restored while suspended: " + w.caption)
+                return
+            }
             var area = areaForScreen(w.output || Workspace.screens[0])
             var r = a.resized && a.rect ? a.rect : Logic.slotRect(a.slot, area, snapGap)
             writeSnapGeometry(w, r)
@@ -854,6 +888,7 @@ PlasmaCore.Dialog {
     }
 
     function onWindowSuspendedChanged(w, suspended) {
+        invalidateHoverPoll()
         var a = Logic.assignmentOf(assignments, w)
         if (!a) return
         if (suspended) {
@@ -872,27 +907,21 @@ PlasmaCore.Dialog {
         var a = Logic.assignmentOf(assignments, w)
         if (!a || !a.suspended) return
         if (w.maximizeMode !== 0 || w.fullScreen || w.minimized) return
-        a.suspended = false
-        var free = true
         var area = areaForScreen(w.output || Workspace.screens[0])
-        for (var i = 0; i < assignments.length && free; i++) {
-            var x = assignments[i]
-            if (x === a || x.reservedMinimized || x.suspended) continue
-            if (x.screenName && a.screenName && x.screenName !== a.screenName) continue
-            if (x.desktopId !== null && x.desktopId !== undefined && a.desktopId !== null && a.desktopId !== undefined
-                    && String(x.desktopId) !== String(a.desktopId)) {
-                continue
-            }
-            if (a.lastSlot && Logic.assignmentOverlaps(x, a.lastSlot, area, snapGap)) free = false
-        }
-        if (free && a.lastSlot) {
-            a.slot = a.lastSlot
-            a.lastSlot = null
-            var r = a.resized && a.rect ? a.rect : Logic.slotRect(a.slot, area, snapGap)
-            writeSnapGeometry(w, r)
-        } else {
+        var plan = Logic.planSuspendedRestore(assignments, w, area, snapGap)
+        if (plan.type === "none") return
+        a.suspended = false
+        if (plan.type !== "reattach") {
             removeAssignment(w)
+            return
         }
+        for (var i = 0; i < plan.displacedReservations.length; i++) {
+            removeAssignment(plan.displacedReservations[i].window)
+        }
+        a.slot = plan.slot
+        a.lastSlot = null
+        var r = a.resized && a.rect ? a.rect : Logic.slotRect(a.slot, area, snapGap)
+        writeSnapGeometry(w, r)
     }
 
     // R6: unsnap restores the floating geometry.
@@ -940,6 +969,7 @@ PlasmaCore.Dialog {
 
     function enterPicker(window, origin) {
         if (!isSnappable(window)) return
+        invalidateHoverPoll()
         if (assistOpen) closeAssist()
         clearSelection()
         pickerWindow = window
@@ -974,6 +1004,7 @@ PlasmaCore.Dialog {
         uiState = "IDLE"
         pickerWindow = null
         clearSelection()
+        invalidateHoverPoll()
     }
 
     function onPickerKey(key) {
@@ -1005,10 +1036,25 @@ PlasmaCore.Dialog {
     }
 
     function hitTestCards(pos) {
+        var base = null
+        try {
+            base = selector.mapToGlobal(Qt.point(0, 0))
+        } catch (e) {
+            base = null
+        }
         for (var pi = 0; pi < layouts.length; pi++) {
             var item = cardsRepeater.itemAt(pi)
             if (!item) continue
-            var g = item.mapToGlobal(Qt.point(0, 0))
+            var g = null
+            if (base) {
+                g = { x: base.x + item.x, y: base.y + item.y }
+            } else {
+                try {
+                    g = item.mapToGlobal(Qt.point(0, 0))
+                } catch (e) {
+                    continue
+                }
+            }
             var zones = Logic.layoutAt(pi).zones
             var dim = dimZonesByLayout[pi] || []
             for (var zi = 0; zi < zones.length; zi++) {
@@ -1049,6 +1095,17 @@ PlasmaCore.Dialog {
             return
         }
         if (dragVisible || assistOpen || uiState === "POST_SNAP") return
+        if (!hoverPollDirty
+                && hoverPollX === pos.x && hoverPollY === pos.y
+                && hoverPollState === uiState
+                && hoverPollEnabled === hoverEnabled) {
+            return
+        }
+        hoverPollDirty = false
+        hoverPollX = pos.x
+        hoverPollY = pos.y
+        hoverPollState = uiState
+        hoverPollEnabled = hoverEnabled
         if (!hoverEnabled) {
             if (uiState === "HOVER_PENDING") {
                 hoverWindow = null
@@ -1199,6 +1256,7 @@ PlasmaCore.Dialog {
     }
 
     function finishDrag() {
+        invalidateHoverPoll()
         var win = dragWindow
         var layout = highlightedLayout
         var zone = highlightedZone
@@ -1241,7 +1299,8 @@ PlasmaCore.Dialog {
         var screen = window.output || Workspace.screens[0]
         var area = areaForScreen(screen)
         var mf = function (w, s) { return root.minFrameSize(w) }
-        var plan = Logic.planSnap(assignments, window, slot, mf, area, snapGap)
+        var scope = { screenName: screen ? screen.name : null, desktopId: desktopIdForWindow(window) }
+        var plan = Logic.planSnap(assignments, window, slot, mf, area, snapGap, scope)
         if (plan.type === "reject") {
             log("snap rejected (" + plan.reason + ") for " + window.caption)
             return "reject"
@@ -1483,6 +1542,7 @@ PlasmaCore.Dialog {
     // Environment changes
     // ------------------------------------------------------------------
     function onWindowRemoved(window) {
+        invalidateHoverPoll()
         if (resizeActive) cancelResizeSession(window)
         cancelPending(window)
         disconnectWindow(window)
@@ -1515,6 +1575,7 @@ PlasmaCore.Dialog {
     }
 
     function onWindowActivated(window) {
+        invalidateHoverPoll()
         clearLimitHint()
         if (assistOpen) {
             if (lastSnap && window === lastSnap.window) return
@@ -1528,6 +1589,7 @@ PlasmaCore.Dialog {
     }
 
     function onEnvironmentChanged() {
+        invalidateHoverPoll()
         clearLimitHint()
         completeAllAnimations()
         if (resizeActive) cancelResizeSession(null)
@@ -1547,6 +1609,7 @@ PlasmaCore.Dialog {
     }
 
     function onConfigChanged() {
+        invalidateHoverPoll()
         configRevision++
         if (!mouseResizeEnabled && resizeActive) cancelResizeSession(null)
         if (!snapAssist && assistOpen) closeAssist()
@@ -1650,7 +1713,8 @@ PlasmaCore.Dialog {
         var screen = w.output || Workspace.screens[0]
         var area = areaForScreen(screen)
         var mf = function (win, slot) { return root.minFrameSize(win) }
-        var plan = Logic.planTransition(assignments, w, direction, state, mf, area, snapGap)
+        var scope = { screenName: screen ? screen.name : null, desktopId: desktopIdForWindow(w) }
+        var plan = Logic.planTransition(assignments, w, direction, state, mf, area, snapGap, scope)
         if (plan.type === "maximize") {
             log("transition " + state + " " + direction + " -> maximize")
             try { w.setMaximize(true, true) } catch (e) { log("maximize failed: " + e) }
@@ -1828,8 +1892,10 @@ PlasmaCore.Dialog {
             initialFocusEffective: plainRect(focusRect),
             lastPlan: null,
             lastFocusRect: plainRect(focusRect),
-            updating: false
+            updating: false,
+            lastCursor: null
         }
+        invalidateHoverPoll()
         log("resize session start " + window.caption + " edges=" + edges.join(","))
     }
 
@@ -1845,6 +1911,8 @@ PlasmaCore.Dialog {
             return
         }
         var cursor = Workspace.cursorPos
+        if (s.lastCursor && s.lastCursor.x === cursor.x && s.lastCursor.y === cursor.y) return
+        s.lastCursor = { x: cursor.x, y: cursor.y }
         var dx = cursor.x - s.origin.x
         var dy = cursor.y - s.origin.y
         var deltas = Logic.mouseResizeDeltas(s.edges, dx, dy)
@@ -1912,6 +1980,7 @@ PlasmaCore.Dialog {
         var s = resizeSession
         if (!s) return
         resizeSession = null
+        invalidateHoverPoll()
         clearLimitHint()
         for (var i = 0; i < s.snapshot.length; i++) {
             var w = s.snapshot[i].window
@@ -1939,6 +2008,7 @@ PlasmaCore.Dialog {
             cancelled = true
         }
         resizeSession = null
+        invalidateHoverPoll()
         clearLimitHint()
         var i
         if (cancelled) {

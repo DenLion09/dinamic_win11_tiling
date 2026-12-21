@@ -574,6 +574,14 @@ y Snap Assist) es ortogonal al grafo directo:
   robada, pasa a `FLOATING`. Al minimizar no ocupa hueco para Snap Assist. La
   reserva nunca deja la zona inutilizable para otras ventanas: no cuenta como
   ocupación y cualquier snap que use esa ranura la desplaza (R8).
+- **Restaurar una maximizada/fullscreen minimizada:** si una ventana
+  maximizada o en fullscreen se minimiza y luego se restaura, conserva el
+  estado suspendido y no recibe geometría de ranura mientras siga maximizada o
+  en fullscreen. La asignación solo se reengancha o se retira cuando la
+  ventana deja de estar suspendida (R7). Si al reenganchar `lastSlot` hay una
+  reserva minimizada que lo solapa, la reserva se desplaza y elimina (la
+  minimizada sigue minimizada y sin geometría), de modo que nunca quedan dos
+  asignaciones sobre la misma ranura (R3/R8).
 
 ### 6.4 Intercambio de ventanas por defecto
 
@@ -603,6 +611,11 @@ ejecuta con la **misma tecla de transición**, sin modificador adicional
   reciben. Cada una conserva su `restoreRect` (R5); las geometrías se reafirman
   con R13.
 - **Destino libre:** si `B` no está ocupada, se aplica la transición normal.
+- **Ámbito:** la planificación de snap y de intercambio (1-a-1, bloque o
+  evict) solo considera asignaciones de la misma pantalla y escritorio que la
+  ventana enfocada (`screenName`, `desktopId`). Asignaciones de otro ámbito se
+  ignoran por completo: no ocupan el destino, no se intercambian, no se
+  desalojan y sus reservas minimizadas no se desplazan.
 - **Destino con reserva minimizada:** no hay intercambio con una ventana
   minimizada; se aplica R8 (la reserva se libera si el snap la ocupa).
 - **Destino subdividido — swap de bloque (1 ↔ N) (resuelto, pregunta 2):** si
@@ -829,7 +842,11 @@ registro.
   ocupación.
 - **R4. Resolver un snap (`resolveSnap(W, S, contexto)`).** Antes de aplicar
   nada se comprueba que `S` cumple el tamaño mínimo de `W`; si no, se rechaza
-  y todo queda como estaba.
+  y todo queda como estaba. La resolución de `planSnap`/`planTransition`
+  acepta un ámbito opcional `(screenName, desktopId)` y, si se omite, lo
+  deriva de la asignación de la ventana enfocada; las asignaciones de otra
+  pantalla/escritorio no se consideran ocupantes, no se intercambian ni se
+  desalojan.
 
   | Caso | Condición | Resultado |
   |---|---|---|
@@ -1161,15 +1178,19 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 38 tests en `tests/logic.test.mjs`, 6 de contrato de UI en
+- Estado actual: 40 tests en `tests/logic.test.mjs`, 7 de contrato de UI en
   `tests/ui.test.mjs` y 6 de instalación/empaquetado en
-  `tests/install.test.mjs`; 50 en total, todos pasan con `mise run test`.
+  `tests/install.test.mjs`; 53 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares, huecos, `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
   ciclado de zonas, ocupación/Snap Assist, coerción de config, catálogo de
   ranuras canónicas y solapes, `planSnap` (libre, no-op, rechazo por mínimo,
   swap 1-a-1 con y sin rect redimensionado, evict, reservas minimizadas
-  desplazadas, swap de bloque 1 ↔ N y fallback), `postSnapDecision`
+  desplazadas, swap de bloque 1 ↔ N y fallback; filtrado por
+  pantalla/escritorio en snap, swap de bloque y transiciones),
+  `planSuspendedRestore` (reenganche de `lastSlot` desplazando reservas
+  minimizadas del mismo ámbito y desacople si está ocupado o sin `lastSlot`),
+  `postSnapDecision`
   (KRunner en ventana única, menú de huecos con/sin candidatas y primer
   acople), `slotState`/`layoutZoneForSlot`/`planTransition` (tabla direccional
   completa, swap por defecto `TR ↔ BR`, block swap y evict desde `MAXIMIZED`),
@@ -1179,7 +1200,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
   `progress >= 1`). El contrato QML de `tests/ui.test.mjs` comprueba la
   animación de geometría, su cancelación/retarget, que el resize con ratón no
-  se anime y el contrato del aprovisionamiento empaquetado (`DBusCall` a
+  se anime, el cableado del ámbito y la restauración suspendida en `main.qml`
+  y el contrato del aprovisionamiento empaquetado (`DBusCall` a
   `KGlobalAccel`, respaldo INI, `shortcutsReady` en todos los
   `ShortcutHandler`, unidad efímera con `/bin/bash` y aviso por systemd no
   disponible). `tests/install.test.mjs` valida el flujo empaquetado con el
@@ -1492,6 +1514,15 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     paquete copiado y aprovisionamiento, y desinstalación tipo KCM con
     `auto-restore`) con `gdbus`, `kwriteconfig6`, `kreadconfig6` y
     `systemctl` simulados.
+- **Primer corte de la auditoría (2026-12-21, issue #17):** la planificación de
+  `planSnap`/`planGroupSwap`/`planTransition` filtra por ámbito
+  `(screenName, desktopId)` para no desalojar ni intercambiar ventanas de otra
+  pantalla/escritorio (R2/R4/§6.4). Al salir de fullscreen/maximizado,
+  `lastSlot` sigue considerándose libre frente a reservas minimizadas, pero
+  estas se desplazan y eliminan al reenganchar la ventana (R3/R7/R8/§6.3).
+  Restaurar una ventana minimizada que sigue maximizada/fullscreen no escribe
+  geometría de ranura. Se añade `planSuspendedRestore` en `logic.js` para
+  cubrir ambos flujos con pruebas puras.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 

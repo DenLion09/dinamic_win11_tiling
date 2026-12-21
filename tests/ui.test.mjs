@@ -109,6 +109,21 @@ test("packaged install bootstraps native takeover and watcher from QML", () => {
     assert.ok(shortcutInstantiators >= 6);
 });
 
+test("scope-aware planning and suspended restores are wired in main.qml", () => {
+    assert.match(mainQml,
+        /Logic\.planSnap\(assignments, window, slot, mf, area, snapGap, scope\)/);
+    assert.match(mainQml,
+        /Logic\.planTransition\(assignments, w, direction, state, mf, area, snapGap, scope\)/);
+    const restore = mainQml.match(/function maybeRestoreSuspended[\s\S]*?\n    \}/);
+    assert.ok(restore, "maybeRestoreSuspended must exist");
+    assert.match(restore[0], /Logic\.planSuspendedRestore\(assignments, w, area, snapGap\)/);
+    assert.match(restore[0], /plan\.displacedReservations/);
+    const minimized = mainQml.match(/function onWindowMinimizedChanged[\s\S]*?\n    \}/);
+    assert.ok(minimized, "onWindowMinimizedChanged must exist");
+    assert.match(minimized[0],
+        /if \(a\.suspended \|\| w\.fullScreen \|\| w\.maximizeMode !== 0\)/);
+});
+
 test("animations are cancelled/retargeted and completed on environment changes", () => {
     const cancelPending = mainQml.match(/function cancelPending[\s\S]*?\n    \}/);
     assert.ok(cancelPending, "cancelPending must exist");

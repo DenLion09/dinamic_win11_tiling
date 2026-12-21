@@ -17,6 +17,7 @@ const exported = [
     "zoneOccupied", "emptyZones", "occupiesAnyZone", "isReservedMinimized",
     "postSnapDecision", "normalizeSlot", "assignmentOf", "minFrameOf",
     "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
+    "planSuspendedRestore",
     "slotState", "layoutZoneForSlot", "planTransition",
     "assignmentRect", "planResize", "mouseResizeEdges", "mouseResizeDeltas",
     "easeOutCubic", "animationRect",
@@ -438,6 +439,105 @@ test("block swap falls back to evict when the partition, mapping or fit fails", 
     // Directed helper returns null when the conditions do not hold.
     assert.equal(Logic.planGroupSwap([w2, tr2], W, Logic.slotAt(6, 0, 6, 12), null, a, 0), null);
     assert.equal(Logic.mapSlotInto(Logic.slotAt(0, 0, 4, 6), Logic.slotAt(0, 0, 8, 12), Logic.slotAt(0, 0, 12, 6)), null);
+});
+
+test("planSnap, block swap and transitions stay within screen/desktop scope", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
+    const scopeA = { screenName: "eDP-1", desktopId: "d1" };
+    // X lives on another screen, same desktop.
+    const xOther = assignment(X, "Rhalf", { screenName: "HDMI-1", desktopId: "d1" });
+    const plan = Logic.planSnap([xOther], W, Logic.slotAt(6, 0, 6, 12), null, a, 0, scopeA);
+    assert.equal(plan.type, "assign");
+    assert.deepEqual(plan.moves.map((m) => [m.window.name, m.slot.id]), [["W", "Rhalf"]]);
+    assert.deepEqual(plan.evicted, undefined);
+    assert.deepEqual(plan.displacedReservations, []);
+
+    // Another desktop on the same screen is also ignored, including its
+    // minimized reservation (it must not be displaced).
+    const xDesktop = assignment(X, "Rhalf", { screenName: "eDP-1", desktopId: "d2" });
+    const reserved = assignment(Y, "Rhalf", {
+        screenName: "eDP-1", desktopId: "d2", reservedMinimized: true
+    });
+    const p2 = Logic.planSnap([xDesktop, reserved], W, Logic.slotAt(6, 0, 6, 12), null, a, 0, scopeA);
+    assert.equal(p2.type, "assign");
+    assert.deepEqual(p2.displacedReservations, []);
+
+    // 1-to-1 swap and block swap do not cross scopes.
+    const w = assignment(W, "Lhalf", scopeA);
+    const xRight = assignment(X, "Rhalf", { screenName: "HDMI-1", desktopId: "d1" });
+    const noSwap = Logic.planSnap([w, xRight], W, Logic.slotAt(6, 0, 6, 12), null, a, 0, scopeA);
+    assert.equal(noSwap.type, "assign");
+    assert.equal(noSwap.previous, w);
+    assert.deepEqual(noSwap.moves.map((m) => [m.window.name, m.slot.id]), [["W", "Rhalf"]]);
+
+    const tr = assignment(X, "TR", { screenName: "HDMI-1", desktopId: "d1" });
+    const br = assignment(Y, "BR", { screenName: "HDMI-1", desktopId: "d1" });
+    assert.equal(Logic.planGroupSwap([w, tr, br], W, Logic.slotAt(6, 0, 6, 12), null, a, 0, scopeA), null);
+    const noBlock = Logic.planSnap([w, tr, br], W, Logic.slotAt(6, 0, 6, 12), null, a, 0, scopeA);
+    assert.equal(noBlock.type, "assign");
+
+    // Without an explicit scope, the focused assignment's scope is derived.
+    const derived = Logic.planSnap([w, xRight], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
+    assert.equal(derived.type, "assign");
+
+    // Transitions forward the explicit scope too (floating W has no assignment).
+    const target = Logic.slotOf(0, "right");
+    const transition = Logic.planTransition([xRight], W, "right", "FLOATING",
+        null, a, 0, scopeA);
+    assert.equal(transition.type, "assign");
+    assert.equal(transition.targetSlot.id, target.id);
+    assert.equal(transition.moves[0].window, W);
+});
+
+test("planSuspendedRestore reattaches without overlap and detaches busy slots", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" }, Z = { name: "Z" };
+    const scope = { screenName: "eDP-1", desktopId: "d1" };
+    const lastSlot = Logic.SLOTS.find((s) => s.id === "Lhalf");
+
+    assert.deepEqual(Logic.planSuspendedRestore([], W, a, 0), { type: "none" });
+    const live = assignment(W, "Lhalf", scope);
+    assert.deepEqual(Logic.planSuspendedRestore([live], W, a, 0), { type: "none" });
+
+    const suspended = assignment(W, "Lhalf", {
+        ...scope, suspended: true, lastSlot
+    });
+    // No overlaps: reattach to lastSlot.
+    const free = Logic.planSuspendedRestore([suspended], W, a, 0);
+    assert.equal(free.type, "reattach");
+    assert.equal(free.slot.id, "Lhalf");
+    assert.deepEqual(free.displacedReservations, []);
+    assert.equal(suspended.suspended, true, "planner must remain pure");
+
+    // An overlapping minimized reservation in the same scope is displaced
+    // instead of blocking or later overlapping the reattached window.
+    const reserved = assignment(X, "Lhalf", { ...scope, reservedMinimized: true });
+    const withReservation = Logic.planSuspendedRestore([suspended, reserved], W, a, 0);
+    assert.equal(withReservation.type, "reattach");
+    assert.deepEqual(withReservation.displacedReservations, [reserved]);
+
+    // Reservations/suspended assignments from another scope do not interfere.
+    const otherReserved = assignment(Y, "Lhalf", {
+        screenName: "HDMI-1", desktopId: "d1", reservedMinimized: true
+    });
+    const otherSuspended = assignment(Z, "Lhalf", {
+        screenName: "eDP-1", desktopId: "d2", suspended: true, lastSlot
+    });
+    const ignored = Logic.planSuspendedRestore(
+        [suspended, otherReserved, otherSuspended], W, a, 0);
+    assert.equal(ignored.type, "reattach");
+    assert.deepEqual(ignored.displacedReservations, []);
+
+    // A visible same-scope occupant blocks reattachment and detaches W.
+    const occupant = assignment(X, "Lhalf", scope);
+    const blocked = Logic.planSuspendedRestore([suspended, occupant], W, a, 0);
+    assert.equal(blocked.type, "detach");
+    assert.equal(blocked.assignment, suspended);
+
+    // Missing/invalid lastSlot also detaches.
+    const noLast = assignment(W, "Lhalf", { ...scope, suspended: true, lastSlot: null });
+    assert.equal(Logic.planSuspendedRestore([noLast], W, a, 0).type, "detach");
 });
 
 test("postSnapDecision picks KRunner alone, gaps menu with more windows, never without a first snap", () => {

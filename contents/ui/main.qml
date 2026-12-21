@@ -847,6 +847,12 @@ PlasmaCore.Dialog {
             }
         } else if (a.reservedMinimized) {
             a.reservedMinimized = false
+            // A minimized maximized/fullscreen window comes back still
+            // suspended; do not write slot geometry until it unsuspends.
+            if (a.suspended || w.fullScreen || w.maximizeMode !== 0) {
+                log("minimized reservation restored while suspended: " + w.caption)
+                return
+            }
             var area = areaForScreen(w.output || Workspace.screens[0])
             var r = a.resized && a.rect ? a.rect : Logic.slotRect(a.slot, area, snapGap)
             writeSnapGeometry(w, r)
@@ -872,27 +878,21 @@ PlasmaCore.Dialog {
         var a = Logic.assignmentOf(assignments, w)
         if (!a || !a.suspended) return
         if (w.maximizeMode !== 0 || w.fullScreen || w.minimized) return
-        a.suspended = false
-        var free = true
         var area = areaForScreen(w.output || Workspace.screens[0])
-        for (var i = 0; i < assignments.length && free; i++) {
-            var x = assignments[i]
-            if (x === a || x.reservedMinimized || x.suspended) continue
-            if (x.screenName && a.screenName && x.screenName !== a.screenName) continue
-            if (x.desktopId !== null && x.desktopId !== undefined && a.desktopId !== null && a.desktopId !== undefined
-                    && String(x.desktopId) !== String(a.desktopId)) {
-                continue
-            }
-            if (a.lastSlot && Logic.assignmentOverlaps(x, a.lastSlot, area, snapGap)) free = false
-        }
-        if (free && a.lastSlot) {
-            a.slot = a.lastSlot
-            a.lastSlot = null
-            var r = a.resized && a.rect ? a.rect : Logic.slotRect(a.slot, area, snapGap)
-            writeSnapGeometry(w, r)
-        } else {
+        var plan = Logic.planSuspendedRestore(assignments, w, area, snapGap)
+        if (plan.type === "none") return
+        a.suspended = false
+        if (plan.type !== "reattach") {
             removeAssignment(w)
+            return
         }
+        for (var i = 0; i < plan.displacedReservations.length; i++) {
+            removeAssignment(plan.displacedReservations[i].window)
+        }
+        a.slot = plan.slot
+        a.lastSlot = null
+        var r = a.resized && a.rect ? a.rect : Logic.slotRect(a.slot, area, snapGap)
+        writeSnapGeometry(w, r)
     }
 
     // R6: unsnap restores the floating geometry.
@@ -1241,7 +1241,8 @@ PlasmaCore.Dialog {
         var screen = window.output || Workspace.screens[0]
         var area = areaForScreen(screen)
         var mf = function (w, s) { return root.minFrameSize(w) }
-        var plan = Logic.planSnap(assignments, window, slot, mf, area, snapGap)
+        var scope = { screenName: screen ? screen.name : null, desktopId: desktopIdForWindow(window) }
+        var plan = Logic.planSnap(assignments, window, slot, mf, area, snapGap, scope)
         if (plan.type === "reject") {
             log("snap rejected (" + plan.reason + ") for " + window.caption)
             return "reject"
@@ -1650,7 +1651,8 @@ PlasmaCore.Dialog {
         var screen = w.output || Workspace.screens[0]
         var area = areaForScreen(screen)
         var mf = function (win, slot) { return root.minFrameSize(win) }
-        var plan = Logic.planTransition(assignments, w, direction, state, mf, area, snapGap)
+        var scope = { screenName: screen ? screen.name : null, desktopId: desktopIdForWindow(w) }
+        var plan = Logic.planTransition(assignments, w, direction, state, mf, area, snapGap, scope)
         if (plan.type === "maximize") {
             log("transition " + state + " " + direction + " -> maximize")
             try { w.setMaximize(true, true) } catch (e) { log("maximize failed: " + e) }

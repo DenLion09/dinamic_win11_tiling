@@ -298,3 +298,24 @@ La especificación funcional y de diseño está en [`SRS.md`](SRS.md). La lógic
 pura de geometría y decisiones vive en `contents/code/logic.js` y se prueba en
 Node con `mise run test` (requiere [mise](https://mise.jdx.dev/) y Node
 26.14.0, configurado en `mise.toml`).
+
+### Empaquetado para la KDE Store
+
+```bash
+mise run package
+```
+
+Genera `dist/dinamic-win11-tiling-<versión>.kwinscript` (un ZIP con
+`metadata.json` y `contents/` en la raíz, que es lo que instala KPackage desde
+la Store) e imprime su SHA-256. La versión sale de `metadata.json`
+(`KPlugin.Version`) y el empaquetador falla si no es semver, si falta algún
+archivo obligatorio del paquete o si los ayudantes de `contents/tools/` pierden
+el permiso de ejecución. Quedan fuera `scripts/`, `tests/`, `SRS.md`,
+`README.md`, `LICENSE` y `.gitignore`; la carpeta `dist/` está ignorada por
+git.
+
+El flujo de publicación es: rama `release/<versión>` desde `develop` con el
+aumento de versión y el `CHANGELOG.md`; `git flow release finish` mergea a
+`main`, etiqueta `v<versión>` y devuelve `develop`; el release de GitHub lleva
+adjunto el `.kwinscript` y, por último, ese mismo archivo y las capturas se
+suben a la ficha de la KDE Store.

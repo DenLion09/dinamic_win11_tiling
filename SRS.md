@@ -1166,10 +1166,19 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   únicamente el directorio del paquete (`$DEST`) y `kwinrc` —no el directorio
   completo `kwin/scripts`— para no reaccionar a otros scripts de KWin; el
   servicio ejecuta `native-arrows.sh auto-restore`. Se comprobó que
-  `PathChanged=$DEST` dispara tanto ante cambios internos como al borrar el
-  directorio. Retira además la unidad efímera
-  `dinamic-win11-tiling-bootstrap.service`. Si `systemctl --user` falla se avisa
-  sin abortar la instalación y se marca `watcher.ini` como `unsupported`.
+  `PathChanged` sobre el directorio del paquete dispara tanto ante cambios
+  internos como al borrar el directorio. `Environment=` y `ExecStart=` se
+  escriben con comillas y escapes C de systemd (`\` → `\\`, `"` → `\"`), `%`
+  duplicado (`%%`) para especificadores y `$` duplicado (`$$`) en `ExecStart`;
+  `PathChanged=` es literal tras la expansión de especificadores (no procesa
+  comillas ni barras invertidas: se comprobó que se conservan como parte de la
+  ruta), así que se escribe sin comillas y con `%` duplicado. Rutas con
+  espacios, comillas, `$`, `%`, `;`, `,` o `=` producen unidades válidas; si
+  una ruta contiene caracteres de control, se avisa, se marca `watcher.ini`
+  como `unsupported` y no se escriben unidades.
+  Retira además la unidad efímera `dinamic-win11-tiling-bootstrap.service`. Si
+  `systemctl --user` falla se avisa sin abortar la instalación y se marca
+  `watcher.ini` como `unsupported`.
 - Aprovisionamiento empaquetado en `contents/ui/main.qml`:
   - `Component.onCompleted` lee `bootstrap.ini`. Si falta, toma el control de
     los seis atajos nativos con `DBusCall` (`shortcutKeys` y
@@ -1178,17 +1187,27 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     escribe `bootstrap.ini` (`done=true`, `mode=takeover`) y solo entonces
     activa `shortcutsReady`, que es la condición de instanciación de todos los
     `ShortcutHandler` (así se registran *fresh* sin chocar con los nativos).
-    Si el respaldo o la escritura fallan, se registra un aviso y el script
-    sigue operativo.
+  - Cada paso D-Bus se reintenta hasta dos veces (temporizador de 200 ms) y el
+    tiempo máximo total es de 15 s. Si algún atajo nativo no se pudo consultar
+    o liberar, `completeBootstrap` **no** activa `shortcutsReady` ni escribe
+    `done=true`: los atajos del script quedan desactivados, se registra un
+    aviso en el diario y la toma de control se reintenta completo en la carga
+    siguiente.
   - Para instalar el vigilante sin depender del repo, escribe con
     `QtCore.Settings` la unidad de usuario efímera
-    `dinamic-win11-tiling-bootstrap.service` (con `ExecStart=/bin/bash %h/...`
-    cuando el paquete está bajo el home) y llama por D-Bus a
+    `dinamic-win11-tiling-bootstrap.service` y llama por D-Bus a
     `org.freedesktop.systemd1.Manager.Reload` y `StartUnit`; la unidad ejecuta
     `contents/tools/restore-watch.sh install`, que instala el vigilante y
-    elimina la unidad efímera. Si systemd de usuario no responde, se avisa por
-    el diario y no se reintenta en cada carga (`watcher.ini` queda como
-    `unsupported`) una vez el vigilante no está disponible.
+    elimina la unidad efímera. La ruta del ayudante viaja en `Environment=`
+    (`DINAMIC_WIN11_TILING_TOOL=...`, con `%` duplicado) y `ExecStart` usa la
+    referencia `${DINAMIC_WIN11_TILING_TOOL}`, porque QSettings escapa comillas
+    y barras invertidas de forma incompatible con el entrecomillado de
+    `ExecStart`; los caracteres de control se rechazan. El aprovisionamiento
+    inicial se considera completo solo cuando `watcher.ini` confirma
+    `installed=true`: en cada carga se comprueba ese estado y, si el vigilante
+    no está confirmado (fallo de systemd, `unsupported`, `false` o ausencia de
+    `watcher.ini`), se reintenta la instalación; tras `StartUnit` un
+    temporizador de 3 s avisa si aún no hay confirmación.
 - `scripts/install.sh` (solo desarrollo; delega en `contents/tools`): retira
   primero el vigilante, copia `contents/` y `metadata.json` a
   `${XDG_DATA_HOME:-$HOME/.local/share}/kwin/scripts/dinamic-win11-tiling/`,
@@ -1224,9 +1243,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 41 tests en `tests/logic.test.mjs`, 8 de contrato de UI en
-  `tests/ui.test.mjs` y 7 de instalación/empaquetado en
-  `tests/install.test.mjs`; 56 en total, todos pasan con `mise run test`.
+- Estado actual: 42 tests en `tests/logic.test.mjs`, 8 de contrato de UI en
+  `tests/ui.test.mjs` y 9 de instalación/empaquetado en
+  `tests/install.test.mjs`; 59 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares y orígenes de monitor negativos/mixtos con huecos, huecos,
   `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
@@ -1264,7 +1283,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   desde Ajustes (limpieza de atajos, acciones del script, marcadores y
   archivos), la vigilancia acotada a `$DEST`/`kwinrc` y la restauración en
   lote de atajos con fallo acotado que conserva el respaldo, y la lectura de
-  respaldos TSV heredados.
+  respaldos TSV heredados; los dos tests nuevos cubren el escapado de unidades
+  con rutas que contienen espacios, comillas, `%`, `$`, `;`, `,` y `=`, y el
+  rechazo sin escribir unidades ante caracteres de control. El contrato de UI
+  añade el reintento por paso, el timeout de 15 s, que `shortcutsReady` solo se
+  active con el aprovisionamiento completo y el reintento del vigilante hasta
+  `installed=true`.
 - Validado en sesión virtual KWin 6.3.6 (Wayland, pantalla virtual
   1280×720): carga del script, picker `Meta+Z` con selección de layout/zona y
   `Return`/`Escape`, apertura/cierre de picker por hover, arrastre a banda
@@ -1587,6 +1611,30 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   puras para orígenes negativos, pantallas pequeñas y bandas estrechas. La
   duración configurable de animación, la caché de `minFrameSize` y el fixture
   rápido de pruebas de instalación quedan separados en la issue #19.
+- **Tercer corte de la auditoría: aprovisionamiento seguro (2026-12-21):**
+  resuelve los tres puntos medios restantes del PR #16.
+  - **Reintento del vigilante:** `main.qml` confirma la instalación leyendo
+    `watcher.ini` (`installed=true`) en cada carga y reintenta la unidad
+    efímera si no está confirmada (`ensureWatcherInstall`), sin que la marca
+    histórica `watcher=triggered` bloquee el reintento; tras `StartUnit` un
+    temporizador de 3 s avisa si aún no hay confirmación.
+  - **Aprovisionamiento parcial:** cada consulta/liberación D-Bus se reintenta
+    hasta dos veces con 200 ms de espera y el timeout global pasa de 5 s a
+    15 s; si algún paso falla, `completeBootstrap` deja `shortcutsReady=false`
+    (ningún `ShortcutHandler` se registra en conflicto con los atajos
+    nativos), no escribe `done=true` y reintenta en la próxima carga.
+  - **Escapado systemd:** `restore-watch.sh` escribe `Environment=` y
+    `ExecStart=` con comillas y escapes C (`\` → `\\`, `"` → `\"`), `%`
+    duplicado para especificadores y `$` duplicado en `ExecStart`; `PathChanged=`
+    se escribe literal con `%` duplicado (systemd no procesa comillas ni
+    escapes C en esa clave, verificado en vivo con `systemd-analyze` y unidades
+    de usuario reales). Rechaza caracteres de control con aviso y
+    `watcher.ini installed=unsupported` sin escribir unidades. En la unidad
+    efímera que escribe `main.qml`, la ruta del ayudante viaja por
+    `Environment=` (QSettings escapa `"` y `\`, y systemd los desescapa una
+    vez) y `ExecStart` referencia `${DINAMIC_WIN11_TILING_TOOL}`; las rutas
+    con espacios o `%` dejan de rechazarse. Se añaden helpers puros
+    `systemdEnvAssignment` y `systemdExecVarRef` en `logic.js`.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 

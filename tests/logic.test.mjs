@@ -21,7 +21,8 @@ const exported = [
     "slotState", "layoutZoneForSlot", "planTransition",
     "assignmentRect", "planResize", "mouseResizeEdges", "mouseResizeDeltas",
     "easeOutCubic", "animationRect",
-    "clampNumber", "boolValue"
+    "clampNumber", "boolValue",
+    "systemdEnvAssignment", "systemdExecVarRef"
 ];
 
 // Run in this realm (not a separate vm context) so objects/arrays returned
@@ -1036,4 +1037,24 @@ test("clampNumber and boolValue coerce config values safely", () => {
     assert.equal(Logic.boolValue("0", true), false);
     assert.equal(Logic.boolValue("1", false), true);
     assert.equal(Logic.boolValue("maybe", true), true);
+});
+
+test("systemd helpers build safe Environment assignments and ExecStart references", () => {
+    // Paths keep spaces, quotes and backslashes for QSettings to escape; only
+    // '%' needs doubling for systemd specifier expansion.
+    assert.equal(
+        Logic.systemdEnvAssignment("TOOL", '/tmp/a b/50%/tool.sh'),
+        "TOOL=/tmp/a b/50%%/tool.sh"
+    );
+    assert.equal(
+        Logic.systemdEnvAssignment("TOOL", '/tmp/q"uote/back\\slash/tool.sh'),
+        'TOOL=/tmp/q"uote/back\\slash/tool.sh'
+    );
+    assert.equal(
+        Logic.systemdEnvAssignment("TOOL", "/tmp/line\nbreak"),
+        null
+    );
+    assert.equal(Logic.systemdEnvAssignment("bad name", "/tmp/x"), null);
+    assert.equal(Logic.systemdExecVarRef("TOOL"), "${TOOL}");
+    assert.equal(Logic.systemdExecVarRef("bad-name"), null);
 });

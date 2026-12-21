@@ -316,7 +316,9 @@ restore() {
         || die "KGlobalAccel no responde; se conserva el respaldo en $STATE_DIR."
     local failed=0
     local -a failed_names=()
-    local name keys current attempt ok
+    local -a pending_names=()
+    local -a pending_keys=()
+    local name keys
     for name in "${NATIVE_ACTIONS[@]}"; do
         keys="$(lookup_backup_gvariant "$name" || true)"
         if [[ -z "$keys" || "$keys" == "[]" ]]; then
@@ -325,28 +327,63 @@ restore() {
             fi
             continue
         fi
-        ok=0
-        for ((attempt = 1; attempt <= 50; attempt++)); do
-            if set_keys "$name" "$keys" 2>/dev/null; then
+        pending_names+=("$name")
+        pending_keys+=("$keys")
+        set_keys "$name" "$keys" 2>/dev/null || true
+    done
+
+    # Verify all pending actions inside one bounded window (50 x 0.2 s = 10 s
+    # total) instead of retrying up to 50 times per action (up to 60 s).
+    # Attempts/interval can be lowered for tests via the environment.
+    local attempt interval max_attempts
+    max_attempts="${DINAMIC_RESTORE_ATTEMPTS:-50}"
+    interval="${DINAMIC_RESTORE_INTERVAL:-0.2}"
+    local i current
+    local -a next_names next_keys
+    if [[ ${#pending_names[@]} -gt 0 ]]; then
+        for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            [[ ${#pending_names[@]} -gt 0 ]] || break
+            next_names=()
+            next_keys=()
+            for ((i = 0; i < ${#pending_names[@]}; i++)); do
+                name="${pending_names[i]}"
+                keys="${pending_keys[i]}"
                 current="$(query_keys "$name" 2>/dev/null || true)"
                 if [[ "$current" == "$keys" ]]; then
-                    ok=1
-                    break
+                    echo "Atajo nativo restaurado: $name"
+                    if ini_has_key "$STATE_INI" "native-shortcuts" "$(slug_for "$name")"; then
+                        ini_delete "$STATE_INI" "native-shortcuts" "$(slug_for "$name")"
+                    fi
+                else
+                    next_names+=("$name")
+                    next_keys+=("$keys")
                 fi
+            done
+            if [[ ${#next_names[@]} -gt 0 ]]; then
+                pending_names=("${next_names[@]}")
+                pending_keys=("${next_keys[@]}")
+            else
+                pending_names=()
+                pending_keys=()
             fi
-            sleep 0.2
+            if [[ ${#pending_names[@]} -eq 0 ]]; then
+                break
+            fi
+            if [[ "$attempt" -lt "$max_attempts" ]]; then
+                for ((i = 0; i < ${#pending_names[@]}; i++)); do
+                    set_keys "${pending_names[i]}" "${pending_keys[i]}" 2>/dev/null || true
+                done
+                sleep "$interval"
+            fi
         done
-        if [[ "$ok" -eq 1 ]]; then
-            echo "Atajo nativo restaurado: $name"
-            if ini_has_key "$STATE_INI" "native-shortcuts" "$(slug_for "$name")"; then
-                ini_delete "$STATE_INI" "native-shortcuts" "$(slug_for "$name")"
-            fi
-        else
+    fi
+    if [[ ${#pending_names[@]} -gt 0 ]]; then
+        for name in "${pending_names[@]}"; do
             echo "native-arrows: no se pudo restaurar «$name»; se reintentará en la próxima ejecución." >&2
             failed=1
             failed_names+=("$name")
-        fi
-    done
+        done
+    fi
 
     if [[ -f "$STATE_TSV" ]]; then
         if [[ ${#failed_names[@]} -eq 0 ]]; then

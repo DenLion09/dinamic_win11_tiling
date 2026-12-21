@@ -46,6 +46,19 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 - El entorno de referencia del proyecto es Plasma 6.3.6 sobre Wayland, con una
   pantalla y panel inferior.
 
+### Compatibilidad
+
+| Entorno | Estado |
+|---|---|
+| Plasma 6.3.6 / KWin 6.3.6 en Wayland | Referencia y soportado |
+| Otras versiones de Plasma 6 / KWin 6 en Wayland | Esperado, pendiente de validación en vivo |
+| Plasma 5 / KWin 5 o sesión X11 | No soportado |
+| Sin `systemd --user` | Degradado: sin vigilante automático; restauración manual con `contents/tools/native-arrows.sh restore` |
+| Sin `gdbus` | Degradado: los ayudantes de atajos fallan; el aprovisionamiento inicial desde QML sigue |
+| Sin `bash` 4+ | No soportado por los ayudantes |
+| Multimonitor, orígenes negativos, resoluciones bajas/impares | Lógica cubierta por pruebas; escalado mixto/DPI fraccional pendiente de validar en vivo |
+| Idiomas distintos del español | No soportado aún (sin i18n) |
+
 ## Diseños disponibles
 
 Hay siete diseños; cada uno divide el área útil de la pantalla (sin tapar el
@@ -273,6 +286,8 @@ KDE.
   complemento o usa `mise run uninstall`.
 - La barra de acción global (ranuras no básicas) y las transiciones de
   pantalla completa quedan para una iteración posterior.
+- Los textos de la interfaz, la pantalla de configuración y los avisos están
+  solo en español; todavía no hay catálogos de traducción (i18n).
 - Si tienes instalado el script antiguo `win11-snap-overlay`, ambos usan
   `Meta+Z` y el atajo entrará en conflicto mientras los dos estén activos;
   usa `mise run install-replace` o deshabilita el antiguo.

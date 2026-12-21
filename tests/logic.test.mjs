@@ -92,6 +92,31 @@ test("zoneRect respects a non-zero screen origin (multi-monitor)", () => {
     assert.deepEqual(r, { x: 1920 + 683, y: 120, width: 683, height: 768 });
 });
 
+test("zones stay inside negative and mixed monitor origins with gaps", () => {
+    const origins = [[-2560, 0], [-1920, -160], [1920, 120]];
+    const sizes = [[1366, 768], [800, 600], [2559, 1400]];
+    for (const [ox, oy] of origins) {
+        for (const [w, h] of sizes) {
+            const a = area(ox, oy, w, h);
+            for (const layout of Logic.LAYOUTS) {
+                const rects = layout.zones.map((z) => Logic.zoneRect(a, z, 6));
+                for (const r of rects) {
+                    assert.ok(r.x >= a.x && r.y >= a.y,
+                        `${layout.id} inside left/top at ${ox},${oy} ${w}x${h}`);
+                    assert.ok(r.x + r.width <= a.x + w && r.y + r.height <= a.y + h,
+                        `${layout.id} inside right/bottom at ${ox},${oy} ${w}x${h}`);
+                }
+                for (let i = 0; i < rects.length; i++) {
+                    for (let j = i + 1; j < rects.length; j++) {
+                        assert.equal(Logic.overlapArea(rects[i], rects[j]), 0,
+                            `${layout.id} overlapping zones at ${ox},${oy} ${w}x${h}`);
+                    }
+                }
+            }
+        }
+    }
+});
+
 test("zones stay pixel aligned and cover the whole work area on odd sizes", () => {
     const sizes = [[1366, 768], [1280, 720], [1920, 1033], [2559, 1400], [800, 600]];
     for (const [width, height] of sizes) {

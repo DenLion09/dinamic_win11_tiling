@@ -124,6 +124,21 @@ test("scope-aware planning and suspended restores are wired in main.qml", () => 
         /if \(a\.suspended \|\| w\.fullScreen \|\| w\.maximizeMode !== 0\)/);
 });
 
+test("efficiency contract: hover cache, resize dedupe, conditional reassert and card hit-test", () => {
+    // SRS 6.8: skip the stackingOrder scan while cursor/state are unchanged,
+    // dedupe resize ticks by cursor, write geometry on R13 only when it
+    // differs, and transform card hit-tests once per tick via the selector.
+    assert.match(mainQml, /function invalidateHoverPoll\(\)/);
+    assert.match(mainQml, /if \(!hoverPollDirty[\s\S]*?hoverPollX === pos\.x/);
+    assert.match(mainQml, /function hitTestCards\(pos\)[\s\S]*?base = selector\.mapToGlobal/);
+    const resizeTick = mainQml.match(/function onResizeTick\(window\)[\s\S]*?\n    \}/);
+    assert.ok(resizeTick, "onResizeTick must exist");
+    assert.match(resizeTick[0], /s\.lastCursor[\s\S]*?return/);
+    const reassert = mainQml.match(/function reassertTick\(\)[\s\S]*?\n    \}/);
+    assert.ok(reassert, "reassertTick must exist");
+    assert.match(reassert[0], /rectsNearlyEqual\(current, p\.rect, 0\.5\)/);
+});
+
 test("animations are cancelled/retargeted and completed on environment changes", () => {
     const cancelPending = mainQml.match(/function cancelPending[\s\S]*?\n    \}/);
     assert.ok(cancelPending, "cancelPending must exist");

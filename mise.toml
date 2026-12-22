@@ -2,8 +2,12 @@
 node = "26.14.0"
 
 [tasks.test]
-description = "Run the pure-logic and UI contract unit tests"
+description = "Run the pure-logic, UI contract, install and packaging tests"
 run = "node --test tests/*.test.mjs"
+
+[tasks.package]
+description = "Build the KDE Store package (.kwinscript) in dist/"
+run = "node scripts/package.mjs"
 
 [tasks.install]
 description = "Install and enable the KWin script in the current user's session"

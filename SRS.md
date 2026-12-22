@@ -1244,8 +1244,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 ## 10. Pruebas y criterios de aceptación
 
 - Estado actual: 42 tests en `tests/logic.test.mjs`, 8 de contrato de UI en
-  `tests/ui.test.mjs` y 9 de instalación/empaquetado en
-  `tests/install.test.mjs`; 59 en total, todos pasan con `mise run test`.
+  `tests/ui.test.mjs`, 9 de instalación/empaquetado en
+  `tests/install.test.mjs` y 2 del empaquetador de tienda en
+  `tests/package.test.mjs`; 61 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares y orígenes de monitor negativos/mixtos con huecos, huecos,
   `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
@@ -1288,7 +1289,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   rechazo sin escribir unidades ante caracteres de control. El contrato de UI
   añade el reintento por paso, el timeout de 15 s, que `shortcutsReady` solo se
   active con el aprovisionamiento completo y el reintento del vigilante hasta
-  `installed=true`.
+  `installed=true`. `tests/package.test.mjs` ejecuta
+  `scripts/package.mjs` y verifica que el `.kwinscript` contenga exactamente
+  `metadata.json` y `contents/`, sin archivos de desarrollo, con los permisos
+  de ejecución conservados y el SHA-256 publicado.
 - Validado en sesión virtual KWin 6.3.6 (Wayland, pantalla virtual
   1280×720): carga del script, picker `Meta+Z` con selección de layout/zona y
   `Return`/`Escape`, apertura/cierre de picker por hover, arrastre a banda
@@ -1611,6 +1615,19 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   puras para orígenes negativos, pantallas pequeñas y bandas estrechas. La
   duración configurable de animación, la caché de `minFrameSize` y el fixture
   rápido de pruebas de instalación quedan separados en la issue #19.
+- **Empaquetado de tienda y primer release 1.0.0 (2026-12-21):** se define
+  `scripts/package.mjs` (tarea `mise run package`) como fuente única del
+  artefacto para la KDE Store: un `.kwinscript` (ZIP con `metadata.json` y
+  `contents/` en la raíz, sin archivos de desarrollo) cuyo nombre y versión
+  salen de `metadata.json` (`KPlugin.Version`). El empaquetador valida
+  estructura KWin/Script, id, semver, archivos obligatorios y permiso de
+  ejecución de los ayudantes, e imprime el SHA-256. El primer release público
+  se fija como **1.0.0** y se publica con el flujo gitflow: rama
+  `release/1.0.0` desde `develop`, tag `v1.0.0` en `main`, release de GitHub
+  con el `.kwinscript` adjunto y subida manual del mismo archivo y capturas a
+  la ficha de la KDE Store. Los puntos medios de la auditoría #17 (reintento
+  del vigilante, aprovisionamiento parcial y escapado de systemd) quedan
+  cubiertos por el tercer corte de la auditoría (PR #21).
 - **Tercer corte de la auditoría: aprovisionamiento seguro (2026-12-21):**
   resuelve los tres puntos medios restantes del PR #16.
   - **Reintento del vigilante:** `main.qml` confirma la instalación leyendo

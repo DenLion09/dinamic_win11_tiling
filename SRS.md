@@ -5,15 +5,18 @@ reproduce el tiling de Windows 11 (Snap Layouts, selector de zonas, Snap
 Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
-  implementado (v0.2.0): lógica pura en `contents/code/logic.js` (36 tests en
-  verde), overlay de UI en `contents/ui/main.qml` (picker `Meta+Z`, hover sobre
-  maximizar, arrastre a banda superior, aplicación de snap con `planSnap`,
-  Snap Assist/menú de huecos y decisión KRunner), transiciones de ventana
-  `Super+flecha` con swap por defecto y bloque 1 ↔ N (§6.1/§6.4/R15),
-  redimensionado con teclado `Super+Shift+flecha` (§6.5/R16), redimensionado
-  con ratón en tiling (§6.6/R17) y aviso visual de límite `LimitHint`
-  integrado en `main.qml`, componentes `LayoutCard.qml`/`AssistCard.qml`,
-  configuración, metadata y scripts de instalación. Quedan diferidos a otra
+  implementado y empaquetado para publicación (v1.0.0): lógica pura en
+  `contents/code/logic.js` (42 tests en verde), overlay de UI en
+  `contents/ui/main.qml` (picker `Meta+Z`, hover sobre maximizar, arrastre a
+  banda superior, aplicación de snap con `planSnap`, Snap Assist/menú de
+  huecos y decisión KRunner), transiciones de ventana `Super+flecha` con swap
+  por defecto y bloque 1 ↔ N (§6.1/§6.4/R15), redimensionado con teclado
+  `Super+Shift+flecha` (§6.5/R16), redimensionado con ratón en tiling
+  (§6.6/R17) y aviso visual de límite `LimitHint` integrado en `main.qml`,
+  componentes `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y
+  scripts de instalación; el aprovisionamiento empaquetado para la KDE Store,
+  el vigilante de restauración y el empaquetador `mise run package` quedan
+  cubiertos por la suite (61 tests en total). Quedan diferidos a otra
   iteración la barra de acción global (§6.2), las transiciones de fullscreen
   y el ciclo completo R7–R11 fuera del alcance implementado. Ver §9 y §10.
 - **Fecha:** 2026-12-19
@@ -1615,6 +1618,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   puras para orígenes negativos, pantallas pequeñas y bandas estrechas. La
   duración configurable de animación, la caché de `minFrameSize` y el fixture
   rápido de pruebas de instalación quedan separados en la issue #19.
+- **Corte de release 1.0.0 (2026-12-22):** se incrementa
+  `KPlugin.Version` de `0.2.0` a `1.0.0`, se actualiza el estado de README/SRS
+  y se añade `CHANGELOG.md` con el resumen del corte. Sin cambios funcionales.
 - **Empaquetado de tienda y primer release 1.0.0 (2026-12-21):** se define
   `scripts/package.mjs` (tarea `mise run package`) como fuente única del
   artefacto para la KDE Store: un `.kwinscript` (ZIP con `metadata.json` y

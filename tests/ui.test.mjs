@@ -1,0 +1,183 @@
+// Regression checks for the QML overlay contract (run with `mise run test`).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const mainQml = fs.readFileSync(
+    new URL("../contents/ui/main.qml", import.meta.url),
+    "utf8"
+);
+
+test("picker PlasmaCore.Dialog accepts pointer input (not outputOnly)", () => {
+    // On Plasma 6.3 Wayland, outputOnly: true sets WindowTransparentForInput
+    // on the dialog and KWin skips it in the pointer hit-test, so clicks on
+    // LayoutCard never reach its MouseArea.
+    assert.match(mainQml, /PlasmaCore\.Dialog\s*\{/);
+    assert.match(mainQml, /^\s*outputOnly\s*:\s*false\b/m);
+});
+
+test("auxiliary preview and limit-hint overlays are outputOnly dialogs", () => {
+    // KWin's InternalWindow::hitTest ignores Qt::WindowTransparentForInput;
+    // it only skips an internal window when its QWindow carries the
+    // outputOnly property (plasmaquick Dialog exposes it). A plain
+    // QuickWindow overlay sits on top of the picker and steals its pointer
+    // events. Both overlays must therefore be outputOnly PlasmaCore.Dialogs.
+    const outputOnlyDialogs = mainQml.match(/^\s*outputOnly\s*:\s*true\b/mg) || [];
+    assert.ok(outputOnlyDialogs.length >= 2,
+        "previewOverlay and limitHintOverlay must set outputOnly: true");
+    assert.doesNotMatch(mainQml, /Qt\.WindowTransparentForInput/);
+    for (const id of ["previewOverlay", "limitHintOverlay"]) {
+        const re = new RegExp(
+            `PlasmaCore\\.Dialog\\s*\\{\\s*id:\\s*${id}\\b[\\s\\S]*?\\boutputOnly:\\s*true\\b`);
+        assert.match(mainQml, re,
+            `${id} must be a PlasmaCore.Dialog with outputOnly: true`);
+    }
+});
+
+test("snap/transition geometry animates and reasserts the exact target", () => {
+    // Issue #11: fixed 150 ms OutCubic animation driven by a 16 ms timer,
+    // interpolating with Logic.animationRect and finishing on the exact target
+    // before the remaining R13 reassertion passes.
+    assert.match(mainQml, /geometryAnimationDuration:\s*150\b/);
+    assert.match(mainQml, /id:\s*geometryAnimTimer[\s\S]*?interval:\s*16\b/);
+    assert.match(mainQml, /Logic\.animationRect\(a\.from, a\.to, t\)/);
+    assert.match(mainQml, /function writeSnapGeometry\(window, rect, passes, animate\)/);
+    assert.match(mainQml, /setFrameGeometry\(w, a\.to\)/);
+    assert.match(mainQml, /queueReassert\(c\.window, c\.to, c\.passes\)/);
+    // POST_SNAP must wait for animations and pending writes.
+    assert.match(mainQml, /if \(hasPendingGeometry\(\)\)/);
+});
+
+test("mouse resize/drag geometry writes bypass animation", () => {
+    const writeResize = mainQml.match(/function writeResizeGeometry[\s\S]*?\n    \}/);
+    assert.ok(writeResize, "writeResizeGeometry must exist");
+    assert.doesNotMatch(writeResize[0], /geometryAnimations|animationRect/);
+    const finishResize = mainQml.match(/function finishResizeSession[\s\S]*?\n    \}/);
+    assert.ok(finishResize, "finishResizeSession must exist");
+    assert.match(finishResize[0], /writeSnapGeometry\(win, target, 2, false\)/);
+});
+
+test("packaged install bootstraps native takeover and watcher from QML", () => {
+    // Issue #12: a KDE Store package cannot run scripts/install.sh. On the
+    // first load main.qml frees the native arrow shortcuts through
+    // KGlobalAccel's D-Bus API, backs them up in the shared INI state file
+    // and triggers the bundled watcher installer through systemd.
+    assert.match(mainQml, /^import QtCore$/m);
+    assert.match(mainQml, /property bool shortcutsReady:\s*false/);
+    assert.match(mainQml, /readonly property string bootstrapIniUrl:.*bootstrap\.ini/);
+    assert.match(mainQml, /readonly property string backupIniUrl:.*native-arrow-shortcuts\.ini/);
+    assert.match(mainQml, /category:\s*"native-shortcuts"/);
+    assert.match(mainQml, /replace\(\/ \/g,\s*"_"\)/);
+    assert.match(mainQml,
+        /parts\.push\(seq\[0\] \+ ":" \+ seq\[1\] \+ ":" \+ seq\[2\] \+ ":" \+ seq\[3\]\)/);
+    assert.match(mainQml, /return parts\.join\(";"\)/);
+    assert.match(mainQml,
+        /existing === "__missing__"[\s\S]*?existing === "" && sequences\.length > 0/);
+    assert.match(mainQml,
+        /method:\s*"shortcutKeys"[\s\S]*?arguments:\s*\[\s*root\.currentActionId\s*\]/);
+    assert.match(mainQml,
+        /method:\s*"setForeignShortcut"[\s\S]*?arguments:\s*\[\s*root\.currentActionId,\s*root\.clearShortcuts\s*\]/);
+    assert.match(mainQml, /bootstrapState\.setValue\("done",\s*"true"\)/);
+    assert.match(mainQml, /bootstrapState\.setValue\("mode",\s*"takeover"\)/);
+    assert.match(mainQml, /method:\s*"Reload"/);
+    assert.match(mainQml,
+        /method:\s*"StartUnit"[\s\S]*?scriptId \+ "-bootstrap\.service"/);
+    assert.match(mainQml, /restore-watch\.sh/);
+    assert.match(mainQml, /watcherState\.setValue\("installed",\s*"unsupported"\)/);
+
+    // Hardened bootstrap (audit #17):
+    // - the tool path travels in Environment= and ExecStart references it as
+    //   ${VAR}, so QSettings never has to emit systemd quotes/backslashes;
+    // - watcher installation is retried on every load until watcher.ini says
+    //   installed=true (watcher=triggered no longer blocks retries);
+    // - a partial native takeover keeps ShortcutHandlers off and retries.
+    assert.match(mainQml,
+        /var environment = Logic\.systemdEnvAssignment\(watcherToolVar, toolPath\)/);
+    assert.match(mainQml, /var toolRef = Logic\.systemdExecVarRef\(watcherToolVar\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("Environment", environment\)/);
+    assert.match(mainQml,
+        /bootstrapUnitService\.setValue\("ExecStart",\s*"\/bin\/bash "\s*\+\s*toolRef\s*\+\s*" install"\)/);
+    assert.match(mainQml, /function watcherInstalled\(\)[\s\S]*?watcherState\.sync\(\)/);
+    assert.match(mainQml, /function ensureWatcherInstall\(\)/);
+    assert.doesNotMatch(mainQml, /value\("watcher",\s*"__missing__"\) === "triggered"/);
+    const startBootstrap = mainQml.match(/function startBootstrap\(\)[\s\S]*?\n    \}/);
+    assert.ok(startBootstrap, "startBootstrap must exist");
+    assert.match(startBootstrap[0], /if \(done === "true"\)[\s\S]*?ensureWatcherInstall\(\)/);
+    const completeBootstrap = mainQml.match(/function completeBootstrap\(success\)[\s\S]*?\n    \}/);
+    assert.ok(completeBootstrap, "completeBootstrap must exist");
+    assert.match(completeBootstrap[0],
+        /if \(success && !bootstrapError\) \{[\s\S]*?shortcutsReady = true[\s\S]*?\} else \{[\s\S]*?shortcutsReady = false/);
+    assert.match(completeBootstrap[0], /ensureWatcherInstall\(\)\s*$/m);
+    assert.match(mainQml, /readonly property int bootstrapMaxRetries:\s*2/);
+    assert.match(mainQml, /function retryNativeStep\(stage\)/);
+    assert.match(mainQml, /if \(retryNativeStep\("query"\)\)/);
+    assert.match(mainQml, /if \(retryNativeStep\("clear"\)\)/);
+    assert.match(mainQml, /id:\s*bootstrapRetryTimer[\s\S]*?root\.nativeClearCall\.call\(\)/);
+    assert.match(mainQml, /id:\s*bootstrapTimeout[\s\S]*?interval:\s*15000\b/);
+    assert.match(mainQml, /id:\s*watcherVerifyTimer[\s\S]*?root\.watcherInstalled\(\)/);
+
+    const completed = mainQml.match(/Component\.onCompleted: \{[\s\S]*?\n    \}/);
+    assert.ok(completed, "Component.onCompleted must exist");
+    assert.match(completed[0], /startBootstrap\(\)/);
+
+    // Every ShortcutHandler must wait for shortcutsReady so the script's
+    // actions are registered after the conflicting native actions are freed.
+    const starts = [...mainQml.matchAll(/\n\s*Instantiator\s*\{/g)].map((m) => m.index);
+    let shortcutInstantiators = 0;
+    for (let i = 0; i < starts.length; i++) {
+        const end = i + 1 < starts.length ? starts[i + 1] : mainQml.length;
+        const block = mainQml.slice(starts[i], end);
+        if (!/delegate:\s*ShortcutHandler/.test(block)) {
+            continue;
+        }
+        shortcutInstantiators++;
+        assert.match(block, /active:\s*root\.shortcutsReady/,
+            "ShortcutHandler instantiators must be gated by shortcutsReady");
+    }
+    const shortcutHandlers = mainQml.match(/delegate:\s*ShortcutHandler/g) || [];
+    assert.equal(shortcutInstantiators, shortcutHandlers.length);
+    assert.ok(shortcutInstantiators >= 6);
+});
+
+test("scope-aware planning and suspended restores are wired in main.qml", () => {
+    assert.match(mainQml,
+        /Logic\.planSnap\(assignments, window, slot, mf, area, snapGap, scope\)/);
+    assert.match(mainQml,
+        /Logic\.planTransition\(assignments, w, direction, state, mf, area, snapGap, scope\)/);
+    const restore = mainQml.match(/function maybeRestoreSuspended[\s\S]*?\n    \}/);
+    assert.ok(restore, "maybeRestoreSuspended must exist");
+    assert.match(restore[0], /Logic\.planSuspendedRestore\(assignments, w, area, snapGap\)/);
+    assert.match(restore[0], /plan\.displacedReservations/);
+    const minimized = mainQml.match(/function onWindowMinimizedChanged[\s\S]*?\n    \}/);
+    assert.ok(minimized, "onWindowMinimizedChanged must exist");
+    assert.match(minimized[0],
+        /if \(a\.suspended \|\| w\.fullScreen \|\| w\.maximizeMode !== 0\)/);
+});
+
+test("efficiency contract: hover cache, resize dedupe, conditional reassert and card hit-test", () => {
+    // SRS 6.8: skip the stackingOrder scan while cursor/state are unchanged,
+    // dedupe resize ticks by cursor, write geometry on R13 only when it
+    // differs, and transform card hit-tests once per tick via the selector.
+    assert.match(mainQml, /function invalidateHoverPoll\(\)/);
+    assert.match(mainQml, /if \(!hoverPollDirty[\s\S]*?hoverPollX === pos\.x/);
+    assert.match(mainQml, /function hitTestCards\(pos\)[\s\S]*?base = selector\.mapToGlobal/);
+    const resizeTick = mainQml.match(/function onResizeTick\(window\)[\s\S]*?\n    \}/);
+    assert.ok(resizeTick, "onResizeTick must exist");
+    assert.match(resizeTick[0], /s\.lastCursor[\s\S]*?return/);
+    const reassert = mainQml.match(/function reassertTick\(\)[\s\S]*?\n    \}/);
+    assert.ok(reassert, "reassertTick must exist");
+    assert.match(reassert[0], /rectsNearlyEqual\(current, p\.rect, 0\.5\)/);
+});
+
+test("animations are cancelled/retargeted and completed on environment changes", () => {
+    const cancelPending = mainQml.match(/function cancelPending[\s\S]*?\n    \}/);
+    assert.ok(cancelPending, "cancelPending must exist");
+    assert.match(cancelPending[0], /geometryAnimations = keepAnim/);
+    assert.match(mainQml, /function completeAllAnimations\(\)/);
+    const env = mainQml.match(/function onEnvironmentChanged[\s\S]*?\n    \}/);
+    assert.ok(env, "onEnvironmentChanged must exist");
+    assert.match(env[0], /completeAllAnimations\(\)/);
+    const destroyed = mainQml.match(/Component\.onDestruction[\s\S]*?\n    \}/);
+    assert.ok(destroyed, "Component.onDestruction must exist");
+    assert.match(destroyed[0], /geometryAnimations = \[\]/);
+});

@@ -1,0 +1,26 @@
+[tools]
+node = "26.14.0"
+
+[tasks.test]
+description = "Run the pure-logic, UI contract, install and packaging tests"
+run = "node --test tests/*.test.mjs"
+
+[tasks.package]
+description = "Build the KDE Store package (.kwinscript) in dist/"
+run = "node scripts/package.mjs"
+
+[tasks.install]
+description = "Install and enable the KWin script in the current user's session"
+run = "bash scripts/install.sh"
+
+[tasks.install-replace]
+description = "Install, enable and disable the legacy win11-snap-overlay plugin"
+run = "bash scripts/install.sh --replace-old"
+
+[tasks.install-keep-native]
+description = "Install and enable while keeping the native KWin arrow shortcuts"
+run = "bash scripts/install.sh --keep-native-arrows"
+
+[tasks.uninstall]
+description = "Unload, disable and remove the KWin script"
+run = "bash scripts/uninstall.sh"

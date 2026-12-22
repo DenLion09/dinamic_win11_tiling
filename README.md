@@ -7,7 +7,7 @@ diseños, arrastre a la parte superior de la pantalla y un asistente que te
 ayuda a completar los huecos libres. Si conoces los *Snap Layouts* de
 Windows 11, la idea es la misma, adaptada a Plasma.
 
-> **Estado actual (v0.2.0):** interfaz completa para el tiling descrito. KWin
+> **Estado actual (v1.0.0):** interfaz completa para el tiling descrito. KWin
 > incluye el selector de diseños, la apertura por hover y por arrastre a la
 > banda superior, el acoplamiento con `planSnap`, Snap Assist/menú de huecos,
 > la apertura de KRunner al acoplar una ventana única, las transiciones

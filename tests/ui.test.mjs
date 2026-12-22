@@ -82,9 +82,39 @@ test("packaged install bootstraps native takeover and watcher from QML", () => {
     assert.match(mainQml, /method:\s*"Reload"/);
     assert.match(mainQml,
         /method:\s*"StartUnit"[\s\S]*?scriptId \+ "-bootstrap\.service"/);
-    assert.match(mainQml, /"ExecStart",\s*"\/bin\/bash " \+ systemdTool \+ " install"/);
     assert.match(mainQml, /restore-watch\.sh/);
     assert.match(mainQml, /watcherState\.setValue\("installed",\s*"unsupported"\)/);
+
+    // Hardened bootstrap (audit #17):
+    // - the tool path travels in Environment= and ExecStart references it as
+    //   ${VAR}, so QSettings never has to emit systemd quotes/backslashes;
+    // - watcher installation is retried on every load until watcher.ini says
+    //   installed=true (watcher=triggered no longer blocks retries);
+    // - a partial native takeover keeps ShortcutHandlers off and retries.
+    assert.match(mainQml,
+        /var environment = Logic\.systemdEnvAssignment\(watcherToolVar, toolPath\)/);
+    assert.match(mainQml, /var toolRef = Logic\.systemdExecVarRef\(watcherToolVar\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("Environment", environment\)/);
+    assert.match(mainQml,
+        /bootstrapUnitService\.setValue\("ExecStart",\s*"\/bin\/bash "\s*\+\s*toolRef\s*\+\s*" install"\)/);
+    assert.match(mainQml, /function watcherInstalled\(\)[\s\S]*?watcherState\.sync\(\)/);
+    assert.match(mainQml, /function ensureWatcherInstall\(\)/);
+    assert.doesNotMatch(mainQml, /value\("watcher",\s*"__missing__"\) === "triggered"/);
+    const startBootstrap = mainQml.match(/function startBootstrap\(\)[\s\S]*?\n    \}/);
+    assert.ok(startBootstrap, "startBootstrap must exist");
+    assert.match(startBootstrap[0], /if \(done === "true"\)[\s\S]*?ensureWatcherInstall\(\)/);
+    const completeBootstrap = mainQml.match(/function completeBootstrap\(success\)[\s\S]*?\n    \}/);
+    assert.ok(completeBootstrap, "completeBootstrap must exist");
+    assert.match(completeBootstrap[0],
+        /if \(success && !bootstrapError\) \{[\s\S]*?shortcutsReady = true[\s\S]*?\} else \{[\s\S]*?shortcutsReady = false/);
+    assert.match(completeBootstrap[0], /ensureWatcherInstall\(\)\s*$/m);
+    assert.match(mainQml, /readonly property int bootstrapMaxRetries:\s*2/);
+    assert.match(mainQml, /function retryNativeStep\(stage\)/);
+    assert.match(mainQml, /if \(retryNativeStep\("query"\)\)/);
+    assert.match(mainQml, /if \(retryNativeStep\("clear"\)\)/);
+    assert.match(mainQml, /id:\s*bootstrapRetryTimer[\s\S]*?root\.nativeClearCall\.call\(\)/);
+    assert.match(mainQml, /id:\s*bootstrapTimeout[\s\S]*?interval:\s*15000\b/);
+    assert.match(mainQml, /id:\s*watcherVerifyTimer[\s\S]*?root\.watcherInstalled\(\)/);
 
     const completed = mainQml.match(/Component\.onCompleted: \{[\s\S]*?\n    \}/);
     assert.ok(completed, "Component.onCompleted must exist");

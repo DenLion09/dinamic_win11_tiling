@@ -179,7 +179,10 @@ test("runtime helpers ship in the package and scripts stop using qdbus6/dbus-sen
     assert.match(nativeArrowsSh, /max_attempts="\$\{DINAMIC_RESTORE_ATTEMPTS:-50\}"/);
     assert.doesNotMatch(nativeArrowsSh, /for \(\(attempt = 1; attempt <= 50; attempt\+\+\)\); do/);
     assert.doesNotMatch(restoreWatchSh, /PathChanged=\$SCRIPTS_DIR/);
-    assert.match(restoreWatchSh, /PathChanged=\$DEST/);
+    assert.doesNotMatch(restoreWatchSh, /PathChanged=\$(DEST|CONFIG_HOME)/);
+    assert.match(restoreWatchSh, /path_dest="\$\(systemd_path "\$DEST"\)"/);
+    assert.match(restoreWatchSh, /path_kwinrc="\$\(systemd_path "\$CONFIG_HOME\/kwinrc"\)"/);
+    assert.match(restoreWatchSh, /exec_helper="\$\(systemd_exec_arg "\$HELPER"\)"/);
 });
 
 test("install --replace-old clears legacy win11-snap-overlay shortcuts", () => {
@@ -385,6 +388,66 @@ test("native shortcut restore batches pending actions inside one bounded window"
     // Initial apply + one re-apply pass (attempt 2 only verifies) for 1 action.
     assert.equal(setCalls.length, 2,
         "pending actions must be retried as a batch, not 50 times per action");
+});
+
+test("watcher unit escaping handles spaces, quotes, % $ ; , = in user paths", (t) => {
+    const e = makeEnvironment(t);
+    const weird = path.join(e.root, 'weird %h "q" \\ $x ; , =');
+    const xdgConfig = path.join(weird, "config");
+    const xdgData = path.join(weird, "data");
+    const xdgState = path.join(weird, "state");
+    const script = path.join(repoRoot, "contents/tools/restore-watch.sh");
+    run(e, script, ["install"], {
+        XDG_CONFIG_HOME: xdgConfig,
+        XDG_DATA_HOME: xdgData,
+        XDG_STATE_HOME: xdgState,
+    });
+
+    const unitDir = path.join(xdgConfig, "systemd", "user");
+    const serviceText = fs.readFileSync(
+        path.join(unitDir, "dinamic-win11-tiling-restore.service"), "utf8"
+    );
+    const pathText = fs.readFileSync(
+        path.join(unitDir, "dinamic-win11-tiling-restore.path"), "utf8"
+    );
+    const helper = path.join(xdgData, "dinamic-win11-tiling/native-arrows.sh");
+    const dest = path.join(xdgData, "kwin/scripts/dinamic-win11-tiling");
+
+    const quote = (value) => '"' + value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/%/g, "%%") + '"';
+    const execArg = (value) => quote(value.replace(/\$/g, "$$$$"));
+    // PathChanged= is literal after systemd specifier expansion: only '%' is
+    // doubled; quotes and backslashes stay as part of the path.
+    const pathValue = (value) => value.replace(/%/g, "%%");
+
+    assert.ok(serviceText.includes(`Environment=${quote("XDG_CONFIG_HOME=" + xdgConfig)}`));
+    assert.ok(serviceText.includes(`Environment=${quote("XDG_DATA_HOME=" + xdgData)}`));
+    assert.ok(serviceText.includes(`Environment=${quote("XDG_STATE_HOME=" + xdgState)}`));
+    assert.ok(serviceText.includes(`ExecStart=/bin/bash ${execArg(helper)} auto-restore`));
+    assert.ok(pathText.includes(`PathChanged=${pathValue(dest)}`));
+    assert.ok(pathText.includes(`PathChanged=${pathValue(path.join(xdgConfig, "kwinrc"))}`));
+    assert.match(
+        fs.readFileSync(path.join(xdgState, "dinamic-win11-tiling/watcher.ini"), "utf8"),
+        /installed=true/
+    );
+});
+
+test("watcher refuses control characters in user paths without writing units", (t) => {
+    const e = makeEnvironment(t);
+    const badConfig = path.join(e.root, "bad\nconfig");
+    const script = path.join(repoRoot, "contents/tools/restore-watch.sh");
+    const result = run(e, script, ["install"], { XDG_CONFIG_HOME: badConfig });
+    assert.match(result.stderr, /caracteres de control/);
+    assert.equal(
+        fs.existsSync(path.join(badConfig, "systemd/user/dinamic-win11-tiling-restore.service")),
+        false
+    );
+    assert.match(
+        fs.readFileSync(path.join(e.xdgState, "dinamic-win11-tiling/watcher.ini"), "utf8"),
+        /installed=unsupported/
+    );
 });
 
 test("watcher install degrades with a warning when systemd user is unavailable", (t) => {

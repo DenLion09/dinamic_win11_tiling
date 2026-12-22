@@ -100,6 +100,11 @@ PlasmaCore.Dialog {
     property list<int> clearShortcuts: []
     property bool bootstrapError: false
     property bool bootstrapFinished: false
+    property int bootstrapAttempt: 0
+    property string bootstrapRetryStage: ""
+    property bool watcherAttempted: false
+    readonly property int bootstrapMaxRetries: 2
+    readonly property string watcherToolVar: "DINAMIC_WIN11_TILING_TOOL"
 
     function urlToPath(url) {
         var text = String(url)
@@ -120,7 +125,6 @@ PlasmaCore.Dialog {
     readonly property string stateBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericStateLocation)
     readonly property string configBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation)
     readonly property string dataBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericDataLocation)
-    readonly property string homePath: urlToPath(StandardPaths.writableLocation(StandardPaths.HomeLocation))
     readonly property string stateDirUrl: joinUrl(stateBaseUrl, scriptId)
     readonly property string bootstrapIniUrl: stateDirUrl + "/bootstrap.ini"
     readonly property string backupIniUrl: stateDirUrl + "/native-arrow-shortcuts.ini"
@@ -145,14 +149,18 @@ PlasmaCore.Dialog {
     }
 
     function startBootstrap() {
+        bootstrapState.sync()
         var done = String(bootstrapState.value("done", "__missing__"))
         if (done === "true") {
             shortcutsReady = true
             log("bootstrap already done; shortcuts enabled")
+            ensureWatcherInstall()
             return
         }
         log("starting packaged bootstrap")
         bootstrapIndex = 0
+        bootstrapAttempt = 0
+        bootstrapRetryStage = ""
         bootstrapError = false
         bootstrapFinished = false
         bootstrapTimeout.restart()
@@ -168,6 +176,8 @@ PlasmaCore.Dialog {
         }
         currentNativeAction = nativeActions[bootstrapIndex]
         currentActionId = ["kwin", currentNativeAction, "KWin", currentNativeAction]
+        bootstrapAttempt = 0
+        bootstrapRetryStage = ""
         nativeKeysCall.call()
     }
 
@@ -182,13 +192,30 @@ PlasmaCore.Dialog {
             backupState.setValue(slug, sequencesToIni(sequences))
             backupState.sync()
         }
+        bootstrapAttempt = 0
+        bootstrapRetryStage = ""
         nativeClearCall.call()
+    }
+
+    function retryNativeStep(stage) {
+        if (bootstrapAttempt >= bootstrapMaxRetries)
+            return false
+        bootstrapAttempt += 1
+        bootstrapRetryStage = stage
+        warn("reintentando " + (stage === "clear" ? "liberar" : "consultar")
+            + " el atajo nativo «" + currentNativeAction + "» ("
+            + bootstrapAttempt + "/" + bootstrapMaxRetries + ")")
+        bootstrapRetryTimer.restart()
+        return true
     }
 
     function onNativeKeysFailed() {
         if (bootstrapFinished)
             return
-        warn("no se pudo consultar el atajo nativo «" + currentNativeAction + "»; se continúa.")
+        if (retryNativeStep("query"))
+            return
+        warn("no se pudo consultar el atajo nativo «" + currentNativeAction
+            + "»; el aprovisionamiento queda incompleto.")
         bootstrapError = true
         advanceNativeAction()
     }
@@ -202,7 +229,10 @@ PlasmaCore.Dialog {
     function onNativeClearFailed() {
         if (bootstrapFinished)
             return
-        warn("no se pudo liberar el atajo nativo «" + currentNativeAction + "».")
+        if (retryNativeStep("clear"))
+            return
+        warn("no se pudo liberar el atajo nativo «" + currentNativeAction
+            + "»; el aprovisionamiento queda incompleto.")
         bootstrapError = true
         advanceNativeAction()
     }
@@ -216,40 +246,58 @@ PlasmaCore.Dialog {
         if (bootstrapFinished)
             return
         bootstrapFinished = true
+        bootstrapRetryStage = ""
+        if (bootstrapRetryTimer.running)
+            bootstrapRetryTimer.stop()
         if (bootstrapTimeout.running)
             bootstrapTimeout.stop()
         if (success && !bootstrapError) {
             bootstrapState.setValue("done", "true")
             bootstrapState.setValue("mode", "takeover")
             bootstrapState.sync()
+            shortcutsReady = true
+            log("bootstrap complete; shortcuts enabled")
         } else {
-            warn("el aprovisionamiento inicial terminó con avisos; se reintentará en la próxima carga.")
+            // Never register our shortcuts while any native arrow action may
+            // still hold the same sequences: keep them disabled and retry on
+            // the next load.
+            shortcutsReady = false
+            warn("el aprovisionamiento inicial quedó incompleto; los atajos del script siguen desactivados y se reintentará en la próxima carga.")
         }
-        shortcutsReady = true
-        triggerWatcherInstall()
+        ensureWatcherInstall()
     }
 
-    function triggerWatcherInstall() {
-        if (String(bootstrapState.value("watcher", "__missing__")) === "triggered") {
-            log("watcher bootstrap already triggered")
+    function watcherInstalled() {
+        watcherState.sync()
+        return String(watcherState.value("installed", "__missing__")) === "true"
+    }
+
+    // Install the restore watcher until watcher.ini confirms installed=true.
+    // Before this fix a failed/unsupported first attempt was never retried.
+    function ensureWatcherInstall() {
+        if (watcherInstalled()) {
+            log("restore watcher already installed")
             return
         }
+        if (watcherAttempted)
+            return
+        watcherAttempted = true
         bootstrapState.setValue("watcher", "triggered")
         bootstrapState.sync()
 
         var toolPath = urlToPath(joinUrl(dataBaseUrl,
             "kwin/scripts/" + scriptId + "/contents/tools/restore-watch.sh"))
-        var systemdTool = toolPath
-        if (homePath && toolPath.indexOf(homePath + "/") === 0)
-            systemdTool = "%h" + toolPath.substring(homePath.length)
-        if (/\s/.test(systemdTool)) {
-            onWatcherUnavailable("la ruta del paquete contiene espacios")
+        var environment = Logic.systemdEnvAssignment(watcherToolVar, toolPath)
+        var toolRef = Logic.systemdExecVarRef(watcherToolVar)
+        if (!environment || !toolRef) {
+            onWatcherUnavailable("la ruta del paquete contiene caracteres no soportados")
             return
         }
         bootstrapUnit.setValue("Description", "Install Dinamic Win11 Tiling shortcut restore watcher")
         bootstrapUnit.sync()
         bootstrapUnitService.setValue("Type", "oneshot")
-        bootstrapUnitService.setValue("ExecStart", "/bin/bash " + systemdTool + " install")
+        bootstrapUnitService.setValue("Environment", environment)
+        bootstrapUnitService.setValue("ExecStart", "/bin/bash " + toolRef + " install")
         bootstrapUnitService.sync()
         systemdReloadCall.call()
     }
@@ -260,10 +308,11 @@ PlasmaCore.Dialog {
 
     function onSystemdBootstrapFinished() {
         log("watcher bootstrap unit started")
+        watcherVerifyTimer.restart()
     }
 
     function onWatcherUnavailable(reason) {
-        warn("systemd de usuario no disponible (" + reason + "); el vigilante de restauración no se instaló.")
+        warn("systemd de usuario no disponible (" + reason + "); el vigilante de restauración no se instaló y se reintentará en la próxima carga.")
         watcherState.setValue("installed", "unsupported")
         watcherState.sync()
     }
@@ -2574,13 +2623,36 @@ PlasmaCore.Dialog {
         }
         Timer {
             id: bootstrapTimeout
-            interval: 5000
+            interval: 15000
             repeat: false
             onTriggered: {
                 if (!root.bootstrapFinished) {
                     root.warn("tiempo de espera agotado durante el aprovisionamiento inicial.")
                     root.bootstrapError = true
                     root.completeBootstrap(false)
+                }
+            }
+        }
+        Timer {
+            id: bootstrapRetryTimer
+            interval: 200
+            repeat: false
+            onTriggered: {
+                if (root.bootstrapFinished)
+                    return
+                if (root.bootstrapRetryStage === "clear")
+                    root.nativeClearCall.call()
+                else
+                    root.nativeKeysCall.call()
+            }
+        }
+        Timer {
+            id: watcherVerifyTimer
+            interval: 3000
+            repeat: false
+            onTriggered: {
+                if (!root.watcherInstalled()) {
+                    root.warn("el vigilante de restauración aún no confirmó su instalación; se reintentará en la próxima carga.")
                 }
             }
         }

@@ -53,7 +53,7 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 | Plasma 6.3.6 / KWin 6.3.6 en Wayland | Referencia y soportado |
 | Otras versiones de Plasma 6 / KWin 6 en Wayland | Esperado, pendiente de validación en vivo |
 | Plasma 5 / KWin 5 o sesión X11 | No soportado |
-| Sin `systemd --user` | Degradado: sin vigilante automático; restauración manual con `contents/tools/native-arrows.sh restore` |
+| Sin `systemd --user` | Degradado: sin vigilante automático (se reintenta en cada carga); restauración manual con `contents/tools/native-arrows.sh restore` |
 | Sin `gdbus` | Degradado: los ayudantes de atajos fallan; el aprovisionamiento inicial desde QML sigue |
 | Sin `bash` 4+ | No soportado por los ayudantes |
 | Multimonitor, orígenes negativos, resoluciones bajas/impares | Lógica cubierta por pruebas; escalado mixto/DPI fraccional pendiente de validar en vivo |
@@ -207,10 +207,15 @@ KWin. El paquete es autónomo:
   faltan los archivos y limpia los marcadores y el propio vigilante. Si vuelves
   a activar el complemento, la siguiente carga vuelve a aprovisionarlo desde
   cero.
-- Si `systemctl --user` no está disponible o la ruta del paquete contiene
-  espacios, se registra un aviso en el diario y la restauración automática
-  queda deshabilitada; en ese caso ejecuta `contents/tools/native-arrows.sh
+- Si `systemctl --user` no está disponible o falla la instalación del
+  vigilante, se registra un aviso en el diario y se reintenta en la siguiente
+  carga del script; mientras tanto, ejecuta `contents/tools/native-arrows.sh
   restore` antes de quitar el complemento.
+- Si la toma de control de los atajos nativos no se completa (por ejemplo, un
+  fallo de D-Bus), los atajos propios del script quedan desactivados para no
+  chocar con los de KWin: se registra un aviso y se reintenta en la siguiente
+  carga. El resto de la interfaz (selector por hover/arrastre, Snap Assist)
+  sigue operativa.
 
 Los scripts del repositorio son solo para desarrollo (`mise run install`,
 `mise run uninstall`); no se necesitan en la instalación desde la Store.
@@ -281,7 +286,8 @@ KDE.
   vigilante restaura los atajos nativos al desactivar y `main.qml` vuelve a
   tomarlos al reactivar. Si habías usado `--keep-native-arrows`, ejecuta de
   nuevo `mise run install-keep-native` tras reactivarlo. Si el gestor de
-  usuario de systemd no está disponible, no hay restauración automática:
+  usuario de systemd no está disponible (o falla la instalación del vigilante),
+  no hay restauración automática hasta que una carga posterior lo consiga:
   ejecuta `contents/tools/native-arrows.sh restore` antes de eliminar el
   complemento o usa `mise run uninstall`.
 - La barra de acción global (ranuras no básicas) y las transiciones de

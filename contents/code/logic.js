@@ -1292,3 +1292,30 @@ function boolValue(value, fallback) {
     }
     return fallback;
 }
+
+// --------------------------------------------------------------------------
+// systemd unit escaping (section 9.3)
+// --------------------------------------------------------------------------
+
+function hasUnitControlChars(text) {
+    return /[\u0000-\u001f\u007f]/.test(text);
+}
+
+// Build a systemd Environment= assignment whose value survives both the
+// QSettings INI escaping used by QtCore.Settings and systemd's own unquoting
+// and specifier expansion. Control characters are rejected (returns null).
+// Backslashes and quotes are escaped by QSettings on write and unescaped once
+// by systemd; '%' must be doubled here because systemd expands specifiers.
+function systemdEnvAssignment(name, value) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return null;
+    var text = String(value);
+    if (hasUnitControlChars(text)) return null;
+    return name + "=" + text.replace(/%/g, "%%");
+}
+
+// Reference an environment variable as a single ExecStart argument
+// (${NAME} is not word-split by systemd, unlike $NAME).
+function systemdExecVarRef(name) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return null;
+    return "${" + name + "}";
+}

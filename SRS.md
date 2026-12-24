@@ -184,7 +184,10 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   maximizar, arrastre a banda superior y Snap Assist) mediante el que se
   puede invocar `snapTo(S)`. Es un disparador global, no un estado de ventana.
 - **Ranuras no aptas:** zonas más pequeñas que el tamaño mínimo de la
-  ventana; se atenúan y no se pueden elegir.
+  ventana; se atenúan y no se pueden elegir. Si no se puede obtener el
+  mínimo de la ventana (proveedor ausente, `null` o dimensiones inválidas),
+  se usa el mínimo por defecto de marco completo `175 × 133 px` y se registra
+  un aviso, de modo que la comprobación falla cerrada.
 
 ## 4. Catálogo de layouts y ranuras canónicas
 
@@ -577,7 +580,9 @@ y Snap Assist) es ortogonal al grafo directo:
   `Lthird`, `Lwide`, `Lquarter`, `Rthird`, `Rwide`, `Rquarter`, `Cthird`,
   `Cwide`, `LtopThird`, `LbottomThird`, `RtopThird`, `RbottomThird`.
 - Si el destino está ocupado, se resuelve con R4 (libre, misma ranura, swap o
-  evict). Si no cumple el tamaño mínimo de la ventana, se rechaza sin cambios.
+  evict). Si no cumple el tamaño mínimo de la ventana, se rechaza sin cambios;
+  si el mínimo no está disponible o es inválido, se aplica el mínimo por
+  defecto `175 × 133 px` (con aviso en la UI).
 - Desde esas 12 ranuras también aplican las salidas globales: desacoplar a
   `FLOATING`, maximizar, minimizar (reserva) y fullscreen.
 
@@ -899,7 +904,10 @@ registro.
   ocupación.
 - **R4. Resolver un snap (`resolveSnap(W, S, contexto)`).** Antes de aplicar
   nada se comprueba que `S` cumple el tamaño mínimo de `W`; si no, se rechaza
-  y todo queda como estaba. La resolución de `planSnap`/`planTransition`
+  y todo queda como estaba. Si el proveedor de `minFrame` no está disponible,
+  devuelve `null` o dimensiones inválidas, se usa el mínimo por defecto
+  `175 × 133 px` (mínimo de marco completo) y se registra aviso en la UI; el
+  motivo de rechazo sigue siendo el genérico `minFrame`. La resolución de `planSnap`/`planTransition`
   acepta un ámbito opcional `(screenName, desktopId)` y, si se omite, lo
   deriva de la asignación de la ventana enfocada; las asignaciones de otra
   pantalla/escritorio no se consideran ocupantes, no se intercambian ni se
@@ -999,7 +1007,8 @@ registro.
   flujo de teclado que exige modificador extra. Desplaza el borde del foco en
   la dirección indicada y ajusta inversamente a las ventanas adyacentes que
   tocan ese borde (sección 6.5), en pasos de `resizeStep`, sin solapes, dentro
-  del área útil, respetando `minFrame` y `snapGap`. El resultado se guarda como
+  del área útil, respetando `minFrame` (con el mínimo por defecto `175 × 133 px`
+  si no está disponible o es inválido) y `snapGap`. El resultado se guarda como
   `rect` efectivo con `resized: true`; un nuevo snap canónico o un `unsnap`
   reemplazan o descartan ese tamaño personalizado, mientras que el swap
   intercambia los `rect` efectivos (R15). Si el paso se recorta o es no-op por
@@ -1078,12 +1087,15 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   emptyZones, settings, isFirstSnap)` (devuelve `'finder'`, `'gaps'` o
   `'none'`).
 - Planificación de snap: `normalizeSlot`, `assignmentOf`, `minFrameOf`,
-  `fitsSlot`, `mapSlotInto`, `planGroupSwap` y
+  `MIN_FRAME`, `normalizeMinFrame`, `fitsSlot`, `mapSlotInto`, `planGroupSwap` y
   `planSnap(assignments, window, targetSlot, minFrame, area, gap)`. `planSnap`
   devuelve `reject` / `noop` / `assign` / `swap` / `blockSwap` / `evict` con
   `moves`, `evicted` y `displacedReservations`. Una asignación `suspended`
   (ventana maximizada o en fullscreen) no se trata como `noop` cuando se
   acopla a su última ranura: es un `assign` y cuenta como primer acople.
+  `minFrameOf`/`normalizeMinFrame` aplican el mínimo por defecto `175 × 133 px`
+  cuando el mínimo falta, es `null`, lanza o tiene dimensiones no positivas/no
+  finitas; `fitsSlot`, `planSnap` y `planResize` fallan cerrados con él.
 - Coerción de configuración: `clampNumber`, `boolValue`.
 
 **Implementado (segundo corte, 2026-12-19):**
@@ -1285,7 +1297,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   de vecinos, `minFrame`, `snapGap`, encogido, esquinas de dos ejes, ámbitos) y
   `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre),
   `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
-  `progress >= 1`). El contrato QML de `tests/ui.test.mjs` comprueba la
+  `progress >= 1`). Las pruebas de mínimo cubren el valor por defecto
+  `175 × 133 px` y el rechazo/recorte cuando el proveedor falta, devuelve
+  `null` o da dimensiones inválidas, tanto en `fitsSlot`/`planSnap` como en
+  `planResize`. El contrato QML de `tests/ui.test.mjs` comprueba la
   animación de geometría, su cancelación/retarget, que el resize con ratón no
   se anime, el cableado del ámbito y la restauración suspendida en `main.qml`
   y el contrato del aprovisionamiento empaquetado (`DBusCall` a
@@ -1294,7 +1309,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   disponible), las optimizaciones de eficiencia (caché de hover, hit-test de
   tarjetas con una transformación, deduplicación de ticks de resize y
   reafirmación condicional, la caché de `minFrameSize` con su invalidación por
-  ventana/estado/sesión/entorno) y la restauración de atajos en lote con
+  ventana/estado/sesión/entorno, el aviso y uso del mínimo por defecto en
+  `minFrameSize`/`refreshDimZones`/`clampRectToArea`) y la restauración de atajos en lote con
   ventana acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
   paquete copiado a `~/.local/share/kwin/scripts/` y herramientas simuladas
   (`gdbus`, `kwriteconfig6`, `kreadconfig6`, `systemctl`): ayudantes
@@ -1699,6 +1715,18 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     vez) y `ExecStart` referencia `${DINAMIC_WIN11_TILING_TOOL}`; las rutas
     con espacios o `%` dejan de rechazarse. Se añaden helpers puros
     `systemdEnvAssignment` y `systemdExecVarRef` en `logic.js`.
+- **Pendientes #17/#19: mínimo por defecto de `minFrame` (2026-12-24):** se
+  sustituye el comportamiento fail-open de `fitsSlot` (y el `1 × 1` implícito
+  de `planResize`) cuando no había un mínimo utilizable. `logic.js` define
+  `MIN_FRAME = { width: 175, height: 133 }` y `normalizeMinFrame`; `minFrameOf`
+  devuelve ese mínimo cuando `minFrame` es ausente, `null`, la función devuelve
+  `null`/invalida o lanza. El mínimo por defecto se aplica en `fitsSlot`
+  (snap, swaps, transiciones), `planSnap` y `planResize` (teclado y ratón),
+  manteniendo el motivo genérico `minFrame`. `main.qml` (`minFrameSize`) usa el
+  mismo mínimo, lo cachea y registra un aviso al recurrir a él; las zonas no
+  aptas se siguen atenuando con ese mínimo y `clampRectToArea` recorta con él.
+  Las pruebas que necesiten simular ventanas más pequeñas deben pasar un
+  `minFrame` explícito.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1780,9 +1808,9 @@ No hay preguntas abiertas que bloqueen la implementación.
   animación de geometría configurable o respeto de la velocidad de animación
   de KDE (pendiente de decisión) y fixture rápido para las pruebas de
   instalación (excluido de este corte).
-- **Issue #17 (resto):** `fitsSlot` fail-closed con aviso cuando no se obtiene
-  el tamaño mínimo y modelo de confianza del vigilante (documentar la amenaza
-  o cambiar la ejecución desde la ruta empaquetada), pendientes de decisión.
+- **Issue #17 (resto):** modelo de confianza del vigilante (documentar la
+  amenaza o cambiar la ejecución desde la ruta empaquetada), pendiente de
+  implementación; el mínimo por defecto de `fitsSlot` ya está resuelto.
 - **Seguimiento de la prioridad 3:** i18n de la interfaz/KCM y avisos
   (actualmente solo en español, sin catálogos) y validación en vivo de
   multimonitor con DPI mixto/escalado fraccional.

@@ -472,16 +472,37 @@ function assignmentOf(assignments, window) {
     return null;
 }
 
+// Default full-frame minimum used whenever the window provider is absent,
+// returns null, or yields invalid dimensions. Keeping a conservative
+// fallback makes fitsSlot/planSnap/planResize fail closed instead of
+// accepting zones that are too small (SRS 6.2 / R4).
+var MIN_FRAME = { width: 175, height: 133 };
+
+function normalizeMinFrame(frame) {
+    if (!frame || typeof frame !== "object") {
+        return { width: MIN_FRAME.width, height: MIN_FRAME.height };
+    }
+    var width = Number(frame.width);
+    var height = Number(frame.height);
+    if (!isFinite(width) || !isFinite(height) || width <= 0 || height <= 0) {
+        return { width: MIN_FRAME.width, height: MIN_FRAME.height };
+    }
+    return { width: width, height: height };
+}
+
 // Minimum frame for `window` in `slot`: accepts {width, height}, a function
-// (window, slot) -> {width, height}, or null when no limit is known.
+// (window, slot) -> {width, height}, or null; missing/null/invalid results
+// fall back to MIN_FRAME instead of disabling the check.
 function minFrameOf(minFrame, window, slot) {
-    if (!minFrame) {
-        return null;
+    var candidate = minFrame;
+    if (typeof candidate === "function") {
+        try {
+            candidate = candidate(window, slot);
+        } catch (e) {
+            candidate = null;
+        }
     }
-    if (typeof minFrame === "function") {
-        return minFrame(window, slot) || null;
-    }
-    return minFrame;
+    return normalizeMinFrame(candidate);
 }
 
 function fitsSlot(window, slot, minFrame, area, gap) {
@@ -490,7 +511,7 @@ function fitsSlot(window, slot, minFrame, area, gap) {
     }
     var r = slotRect(slot, area, gap);
     var mf = minFrameOf(minFrame, window, slot);
-    if (!r || !mf) {
+    if (!r) {
         return true;
     }
     return r.width >= mf.width && r.height >= mf.height;
@@ -605,9 +626,10 @@ function planGroupSwap(assignments, focusedWindow, targetSlot, minFrame, area, g
 //   { type: "evict", moves: [{window, slot}], evicted: [{window, assignment}], previous }
 // Every result also carries `displacedReservations`: minimized assignments
 // overlapping the target, removed without touching their windows (R8).
-// `minFrame` accepts {width, height} or a function (window, slot). `area`
-// and `gap` enable the minimum-size checks and the resized-rect handling;
-// when omitted only the slot grid is used.
+// `minFrame` accepts {width, height} or a function (window, slot); when it
+// is absent or yields null/invalid dimensions, MIN_FRAME (175x133) applies.
+// `area` and `gap` enable the minimum-size checks and the resized-rect
+// handling; when omitted only the slot grid is used.
 function planSnap(assignments, window, targetSlot, minFrame, area, gap, scope) {
     var target = normalizeSlot(targetSlot);
     if (!target) {
@@ -858,7 +880,8 @@ function mouseResizeDeltas(edges, dx, dy) {
 // (the border stays straight); windows beyond a free gap cap the growth while
 // preserving snapGap ("gap"); the screen edge caps it ("screen"); the focus or
 // a neighbour reaching its minimum frame caps it ("minFrame"). `minFrame`
-// accepts {width, height} or a function (window, slot).
+// accepts {width, height} or a function (window, slot); absent/null/invalid
+// values fall back to MIN_FRAME (175x133).
 function planResize(assignments, focusedWindow, deltas, minFrame, area, gap) {
     var g = gap || 0;
     var requested = { left: 0, right: 0, up: 0, down: 0 };
@@ -891,9 +914,7 @@ function planResize(assignments, focusedWindow, deltas, minFrame, area, gap) {
     requested.up = Number(src.up) || 0;
     requested.down = Number(src.down) || 0;
 
-    var focusMin = minFrameOf(minFrame, focusedWindow, focus.slot) || { width: 1, height: 1 };
-    focusMin = { width: Math.max(1, Number(focusMin.width) || 1),
-        height: Math.max(1, Number(focusMin.height) || 1) };
+    var focusMin = minFrameOf(minFrame, focusedWindow, focus.slot);
 
     var others = [];
     var i;
@@ -909,12 +930,12 @@ function planResize(assignments, focusedWindow, deltas, minFrame, area, gap) {
         if (!r) {
             continue;
         }
-        var mf = minFrameOf(minFrame, a.window, a.slot) || { width: 1, height: 1 };
+        var mf = minFrameOf(minFrame, a.window, a.slot);
         others.push({
             window: a.window,
             rect: r,
             original: rectCopy(r),
-            min: { width: Math.max(1, Number(mf.width) || 1), height: Math.max(1, Number(mf.height) || 1) }
+            min: { width: mf.width, height: mf.height }
         });
     }
 

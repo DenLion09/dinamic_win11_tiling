@@ -586,25 +586,38 @@ PlasmaCore.Dialog {
             && !window.fullScreen && !window.minimized
     }
 
+    function warnDefaultMinFrame(window) {
+        var name = window && window.caption ? " para " + window.caption : ""
+        warn("tamaño mínimo no disponible" + name + "; usando mínimo por defecto "
+            + Logic.MIN_FRAME.width + "×" + Logic.MIN_FRAME.height)
+    }
+
     function minFrameSize(window) {
-        if (!window) return null
+        if (!window) {
+            warnDefaultMinFrame(null)
+            return Logic.normalizeMinFrame(null)
+        }
         for (var i = 0; i < minFrameCache.length; i++) {
             if (minFrameCache[i].window === window) return minFrameCache[i].value
         }
-        var value = null
+        var raw = null
         try {
             var f = window.frameGeometry
             var c = window.clientGeometry
             var ms = window.minSize
             if (f && c && ms) {
-                value = {
+                raw = {
                     width: Math.max(1, ms.width + Math.max(0, f.width - c.width)),
                     height: Math.max(1, ms.height + Math.max(0, f.height - c.height))
                 }
             }
         } catch (e) {
-            value = null
+            raw = null
         }
+        var valid = !!raw && isFinite(raw.width) && isFinite(raw.height)
+            && raw.width > 0 && raw.height > 0
+        var value = Logic.normalizeMinFrame(raw)
+        if (!valid) warnDefaultMinFrame(window)
         minFrameCache = minFrameCache.concat([{ window: window, value: value }])
         return value
     }
@@ -622,12 +635,10 @@ PlasmaCore.Dialog {
     }
 
     function refreshDimZones(window) {
-        var minFrame = window ? minFrameSize(window) : null
+        var minFrame = minFrameSize(window)
         var out = []
         for (var i = 0; i < layouts.length; i++) {
-            out.push(minFrame
-                ? Logic.unfitZones(i, activeArea, snapGap, minFrame.width, minFrame.height)
-                : [])
+            out.push(Logic.unfitZones(i, activeArea, snapGap, minFrame.width, minFrame.height))
         }
         dimZonesByLayout = out
     }
@@ -711,8 +722,9 @@ PlasmaCore.Dialog {
     }
 
     function clampRectToArea(rect, area, minFrame) {
-        var mw = minFrame ? minFrame.width : 1
-        var mh = minFrame ? minFrame.height : 1
+        var mf = Logic.normalizeMinFrame(minFrame)
+        var mw = mf.width
+        var mh = mf.height
         var w = Math.min(area.width, Math.max(mw, rect ? rect.width : area.width))
         var h = Math.min(area.height, Math.max(mh, rect ? rect.height : area.height))
         var x = rect ? rect.x : area.x + (area.width - w) / 2

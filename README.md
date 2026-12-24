@@ -78,7 +78,9 @@ panel) en zonas sin huecos ni solapes:
 | Foco | 25 % izquierda, 50 % centro y 25 % derecha |
 
 Las zonas demasiado pequeñas para el tamaño mínimo de una ventana se muestran
-atenuadas y no se pueden elegir.
+atenuadas y no se pueden elegir. Si una ventana no expone su tamaño mínimo, se
+usa un mínimo por defecto de marco completo de **175 × 133 px** (se registra un
+aviso en el diario) para no aceptar zonas demasiado pequeñas.
 
 ## Uso y atajos
 

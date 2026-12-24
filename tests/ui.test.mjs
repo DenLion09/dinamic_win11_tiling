@@ -175,6 +175,20 @@ test("minFrameSize cache reuses per-window values and invalidates on lifecycle/s
     assert.ok(lookup, "minFrameSize must exist");
     assert.match(lookup[0], /minFrameCache\[i\]\.window === window/);
     assert.match(lookup[0], /minFrameCache = minFrameCache\.concat\(\[\{ window: window, value: value \}\]\)/);
+    assert.match(lookup[0], /Logic\.normalizeMinFrame\(raw\)/);
+    assert.match(lookup[0], /if \(!valid\) warnDefaultMinFrame\(window\)/);
+    const warnDefault = mainQml.match(/function warnDefaultMinFrame\(window\)[\s\S]*?\n    \}/);
+    assert.ok(warnDefault, "warnDefaultMinFrame must exist");
+    assert.match(warnDefault[0], /warn\(/);
+    assert.match(warnDefault[0], /Logic\.MIN_FRAME\.width/);
+    assert.match(warnDefault[0], /Logic\.MIN_FRAME\.height/);
+    const dimZones = mainQml.match(/function refreshDimZones\(window\)[\s\S]*?\n    \}/);
+    assert.ok(dimZones, "refreshDimZones must exist");
+    assert.match(dimZones[0],
+        /Logic\.unfitZones\(i, activeArea, snapGap, minFrame\.width, minFrame\.height\)/);
+    const clamp = mainQml.match(/function clampRectToArea\(rect, area, minFrame\)[\s\S]*?\n    \}/);
+    assert.ok(clamp, "clampRectToArea must exist");
+    assert.match(clamp[0], /Logic\.normalizeMinFrame\(minFrame\)/);
     const invalidate = mainQml.match(/function invalidateMinFrameCache\(window\)[\s\S]*?\n    \}/);
     assert.ok(invalidate, "invalidateMinFrameCache must exist");
     assert.match(invalidate[0], /minFrameCache = \[\]/);

@@ -51,10 +51,21 @@ PlasmaCore.Dialog {
     readonly property int pickerColumns: Logic.clampNumber(readSetting("pickerColumns", 4), 4, 1, 7)
     readonly property int resizeStep: Logic.clampNumber(readSetting("resizeStep", 5), 5, 1, 50)
     readonly property bool mouseResizeEnabled: Logic.boolValue(readSetting("mouseResizeEnabled", true), true)
+    readonly property bool animationsEnabled: Logic.boolValue(readSetting("animationsEnabled", true), true)
     readonly property bool debugLog: Logic.boolValue(readSetting("debugLog", false), false)
-    // Smooth geometry transitions (section 6.7): fixed values, coherent with
-    // the overlay's 150 ms OutCubic animation.
-    readonly property int geometryAnimationDuration: 150
+    // Smooth geometry transitions (section 6.7): base 150 ms scaled by KDE's
+    // global AnimationDurationFactor (kwinrc [KDE]), capped at 600 ms.
+    // KWin.readConfig only reads the Script-<id> group, so the global factor
+    // is read through a QtCore.Settings object and cached until reload.
+    property real kdeAnimationFactor: 1.0
+    readonly property int geometryAnimationDuration: Logic.animationDuration(
+        animationsEnabled, kdeAnimationFactor)
+
+    function reloadKdeAnimationFactor() {
+        kdeAnimationSettings.sync()
+        kdeAnimationFactor = Logic.animationFactor(
+            kdeAnimationSettings.value("AnimationDurationFactor", 1.0))
+    }
 
     function log(message) {
         if (debugLog) {
@@ -125,6 +136,7 @@ PlasmaCore.Dialog {
     readonly property string stateBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericStateLocation)
     readonly property string configBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation)
     readonly property string dataBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericDataLocation)
+    readonly property string kwinrcUrl: joinUrl(configBaseUrl, "kwinrc")
     readonly property string stateDirUrl: joinUrl(stateBaseUrl, scriptId)
     readonly property string bootstrapIniUrl: stateDirUrl + "/bootstrap.ini"
     readonly property string backupIniUrl: stateDirUrl + "/native-arrow-shortcuts.ini"
@@ -469,8 +481,11 @@ PlasmaCore.Dialog {
        : root.screenArea.y - height - root.shadowClearance
 
     Behavior on y {
-        enabled: root.dragVisible && !root.placeInstantly
-        NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+        enabled: root.dragVisible && !root.placeInstantly && root.geometryAnimationDuration > 0
+        NumberAnimation {
+            duration: root.geometryAnimationDuration
+            easing.type: Easing.OutCubic
+        }
     }
 
     function syncDialogSize() {
@@ -811,6 +826,7 @@ PlasmaCore.Dialog {
         clearNativeGeometryState(window)
         var total = passes === undefined ? 3 : passes
         var shouldAnimate = animate !== false
+            && geometryAnimationDuration > 0
             && total > 0
             && !window.minimized && !window.fullScreen
             && !resizeActive
@@ -1713,6 +1729,7 @@ PlasmaCore.Dialog {
     function onConfigChanged() {
         invalidateHoverPoll()
         invalidateMinFrameCache()
+        reloadKdeAnimationFactor()
         configRevision++
         if (!mouseResizeEnabled && resizeActive) cancelResizeSession(null)
         if (!snapAssist && assistOpen) closeAssist()
@@ -2302,6 +2319,7 @@ PlasmaCore.Dialog {
         } catch (e) {
         }
         console.info("[dinamic-win11-tiling] loaded, screens=" + Workspace.screens.length)
+        reloadKdeAnimationFactor()
         startBootstrap()
     }
 
@@ -2628,6 +2646,11 @@ PlasmaCore.Dialog {
             id: watcherState
             location: root.watcherIniUrl
             category: "watcher"
+        }
+        Settings {
+            id: kdeAnimationSettings
+            location: root.kwinrcUrl
+            category: "KDE"
         }
         Settings {
             id: bootstrapUnit

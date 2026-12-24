@@ -21,6 +21,8 @@ const exported = [
     "slotState", "layoutZoneForSlot", "planTransition",
     "assignmentRect", "planResize", "mouseResizeEdges", "mouseResizeDeltas",
     "easeOutCubic", "animationRect",
+    "BASE_ANIMATION_DURATION", "MAX_ANIMATION_DURATION",
+    "animationFactor", "animationDuration",
     "clampNumber", "boolValue",
     "systemdEnvAssignment", "systemdExecVarRef"
 ];
@@ -1071,6 +1073,27 @@ test("animationRect interpolates and returns the exact target at the end", () =>
             assert.equal(Number.isInteger(r[k]), true);
         }
         assert.ok(r.width >= 1 && r.height >= 1);
+    }
+});
+
+test("animationDuration scales 150 ms by KDE's factor, caps at 600 ms and honours the toggle", () => {
+    assert.equal(Logic.BASE_ANIMATION_DURATION, 150);
+    assert.equal(Logic.MAX_ANIMATION_DURATION, 600);
+    assert.equal(Logic.animationDuration(true, 1), 150);
+    assert.equal(Logic.animationDuration(true, 0.5), 75);
+    assert.equal(Logic.animationDuration(true, 2), 300);
+    assert.equal(Logic.animationDuration(true, 4), 600);
+    assert.equal(Logic.animationDuration(true, 10), 600);
+    assert.equal(Logic.animationDuration(true, "1.5"), 225);
+    // Disabled checkbox or KDE factor 0 writes geometry immediately.
+    assert.equal(Logic.animationDuration(false, 1), 0);
+    assert.equal(Logic.animationDuration("false", 2), 0);
+    assert.equal(Logic.animationDuration(true, 0), 0);
+    assert.equal(Logic.animationDuration(true, "0"), 0);
+    // Invalid factors fall back to the normal 150 ms duration.
+    for (const invalid of [undefined, null, "", "abc", NaN, Infinity, -1]) {
+        assert.equal(Logic.animationFactor(invalid), 1);
+        assert.equal(Logic.animationDuration(true, invalid), 150);
     }
 });
 

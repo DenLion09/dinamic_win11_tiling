@@ -799,16 +799,25 @@ zonas.
   sesión de resize con ratón, los no-op y las operaciones que no cambian la
   geometría. La animación solo se aplica a ventanas visibles (no minimizadas ni
   fullscreen) y nunca mientras hay una sesión de resize con ratón activa.
-- **Parámetros (fijos):** duración `150 ms`, easing `Easing.OutCubic`,
-  interpolación por frame a ~16 ms y sin nueva clave de configuración. Se usan
-  valores fijos coherentes con la animación existente del overlay
-  (`NumberAnimation` de 150 ms con `Easing.OutCubic`) para no añadir ajustes
-  innecesarios; la duración y el easing quedan como constantes en `main.qml`.
+- **Parámetros (configurables):** duración base `150 ms` multiplicada por el
+  factor global de animación de KDE (`kwinrc [KDE] AnimationDurationFactor`,
+  equivalente a `animationTimeFactor` de KWin), con máximo `600 ms`; easing
+  `Easing.OutCubic` e interpolación por frame a ~16 ms. La clave propia
+  `animationsEnabled` (por defecto `true`) activa o desactiva tanto la
+  animación de ventanas como el deslizamiento del selector. El factor se lee
+  con `QtCore.Settings` (`location` de `kwinrc`, `category: "KDE"`) porque
+  `KWin.readConfig` solo lee el grupo `Script-<id>`; se cachea y se relee al
+  recargar la configuración, nunca en cada tick. Valores inválidos o negativos
+  del factor se sanean a `1.0`. Si `animationsEnabled` es `false` o el factor
+  es `0`, la duración efectiva es `0`: la geometría final se escribe de
+  inmediato sin ticks ni animación (conservando R13 y el objetivo exacto) y el
+  selector (`Behavior on y`) no se desliza.
 - **Cálculo:** `easeOutCubic(t)` y `animationRect(from, to, progress)` (lógica
   pura en `logic.js`) interpolan `x`, `y`, `width` y `height` con redondeo
-  entero en los frames intermedios. Al alcanzar `progress >= 1` se escribe el
-  rectángulo objetivo exacto de `planSnap`/`planResize`, nunca un valor
-  interpolado.
+  entero en los frames intermedios. `animationFactor` y `animationDuration`
+  sanean el factor KDE, aplican la clave de activación y el tope de 600 ms.
+  Al alcanzar `progress >= 1` se escribe el rectángulo objetivo exacto de
+  `planSnap`/`planResize`, nunca un valor interpolado.
 - **Reafirmación R13:** mientras una ventana está animándose no se ejecutan
   pasadas de reafirmación sobre geometrías intermedias. Al terminar la
   animación se escribe el objetivo exacto y comienzan las pasadas restantes de
@@ -1061,11 +1070,16 @@ defecto:
 | `pickerColumns` | `4` | Columnas del selector; rango 1–7 |
 | `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50 |
 | `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17) |
+| `animationsEnabled` | `true` | Animar las transiciones de geometría y el deslizamiento del selector; si es `false`, escritura inmediata |
 | `debugLog` | `false` | Log de depuración |
 
 Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
 `clampNumber` dentro de rangos válidos. Estos defaults y rangos son los que
 usan `contents/config/main.xml`, `contents/ui/config.ui` y `main.qml`.
+Además, la duración efectiva de las animaciones se escala con `kwinrc [KDE]
+AnimationDurationFactor` (leído con `QtCore.Settings` y cacheado hasta la
+recarga de configuración), con base `150 ms` y tope `600 ms`; `0` desactiva
+las animaciones igual que `animationsEnabled = false` (sección 6.7).
 `Super+flecha` ejecuta transición/swap y `Super+Shift+flecha` ejecuta
 redimensionado (R16); ambos flujos están implementados en `main.qml`.
 
@@ -1297,7 +1311,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   de vecinos, `minFrame`, `snapGap`, encogido, esquinas de dos ejes, ámbitos) y
   `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre),
   `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
-  `progress >= 1`). Las pruebas de mínimo cubren el valor por defecto
+  `progress >= 1`); `animationFactor`/`animationDuration` (factor KDE saneado,
+  clave `animationsEnabled` y tope de 600 ms). Las pruebas de mínimo cubren el valor por defecto
   `175 × 133 px` y el rechazo/recorte cuando el proveedor falta, devuelve
   `null` o da dimensiones inválidas, tanto en `fitsSlot`/`planSnap` como en
   `planResize`. El contrato QML de `tests/ui.test.mjs` comprueba la
@@ -1310,7 +1325,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   tarjetas con una transformación, deduplicación de ticks de resize y
   reafirmación condicional, la caché de `minFrameSize` con su invalidación por
   ventana/estado/sesión/entorno, el aviso y uso del mínimo por defecto en
-  `minFrameSize`/`refreshDimZones`/`clampRectToArea`) y la restauración de atajos en lote con
+  `minFrameSize`/`refreshDimZones`/`clampRectToArea`, la clave
+  `animationsEnabled`, la lectura cacheada de `kwinrc [KDE]` con
+  `QtCore.Settings` y el `Behavior on y` del selector) y la restauración de atajos en lote con
   ventana acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
   paquete copiado a `~/.local/share/kwin/scripts/` y herramientas simuladas
   (`gdbus`, `kwriteconfig6`, `kreadconfig6`, `systemctl`): ayudantes
@@ -1727,6 +1744,20 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   aptas se siguen atenuando con ese mínimo y `clampRectToArea` recorta con él.
   Las pruebas que necesiten simular ventanas más pequeñas deben pasar un
   `minFrame` explícito.
+- **Pendientes #17/#19: animación configurable (2026-12-24):** sustituye la
+  duración fija de 150 ms y la ausencia de clave de configuración de #11. Se
+  añade `animationsEnabled` (defecto `true`) en `main.xml`, `config.ui` y
+  `main.qml`, y la duración efectiva pasa a ser `150 ms × kwinrc [KDE]
+  AnimationDurationFactor`, saneada (valores inválidos/negativos → `1.0`),
+  con tope de `600 ms`. El factor se lee con un `QtCore.Settings` sobre
+  `kwinrc` y `category: "KDE"` (no con `KWin.readConfig`, que solo lee
+  `Script-<id>`), se cachea en `kdeAnimationFactor` y se relee en
+  `Component.onCompleted` y `onConfigChanged`, no en cada tick. Con la casilla
+  desactivada o factor `0`, la duración es `0`: `writeSnapGeometry` escribe el
+  objetivo final de inmediato sin ticks ni animación, conserva R13 y el
+  rectángulo exacto; el `Behavior on y` del selector usa la misma duración y
+  tampoco se desliza con `0`. La lógica pura queda en `animationFactor` y
+  `animationDuration`.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1805,9 +1836,8 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 No hay preguntas abiertas que bloqueen la implementación.
 
 - **Issue #19 (resto de prioridad 2 de la auditoría de rendimiento):**
-  animación de geometría configurable o respeto de la velocidad de animación
-  de KDE (pendiente de decisión) y fixture rápido para las pruebas de
-  instalación (excluido de este corte).
+  fixture rápido para las pruebas de instalación (excluido de este corte);
+  la animación configurable ya está resuelta en este corte.
 - **Issue #17 (resto):** modelo de confianza del vigilante (documentar la
   amenaza o cambiar la ejecución desde la ruta empaquetada), pendiente de
   implementación; el mínimo por defecto de `fitsSlot` ya está resuelto.

@@ -13,8 +13,9 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 > la apertura de KRunner al acoplar una ventana única, las transiciones
 > `Super` + flechas con intercambio automático, el redimensionado con
 > `Super+Shift` + flechas o con el gesto de resize del ratón y el aviso visual
-> de límite, transiciones suaves de 150 ms al acoplar, mover e intercambiar
-> ventanas, la pantalla de configuración y el instalador. El selector, el
+> de límite, transiciones suaves configurables al acoplar, mover e
+> intercambiar ventanas (150 ms escalados por la velocidad de animación global
+> de KDE, desactivables), la pantalla de configuración y el instalador. El selector, el
 > hover, el arrastre y Snap Assist ya cubren las 20 ranuras canónicas de la
 > barra de acción. Quedan para otra iteración las transiciones de pantalla
 > completa y la detección inmediata de cambios externos de geometría (R10);
@@ -184,7 +185,15 @@ ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 | `pickerColumns` | `4` | 1–7 | Número de columnas del selector |
 | `resizeStep` | `5` | 1–50 % | Paso de redimensionado con teclado |
 | `mouseResizeEnabled` | `true` | booleano | Integrar el gesto de resize del ratón en el tiling |
+| `animationsEnabled` | `true` | booleano | Animar las transiciones de geometría y el deslizamiento del selector |
 | `debugLog` | `false` | booleano | Escribir registros `[dinamic-win11-tiling]` en el diario de KWin |
+
+La duración de las animaciones es de 150 ms multiplicados por la velocidad de
+animación global de KDE (`kwinrc [KDE] AnimationDurationFactor`; `1.0` es
+normal y `0` desactiva las animaciones), con un máximo de 600 ms. Se lee con
+`QtCore.Settings` y se recarga al cambiar la configuración. Si desactivas
+`animationsEnabled` o el factor global es `0`, las ventanas se colocan de
+inmediato en su geometría final y el selector no se desliza.
 
 ## Instalación
 

@@ -1254,6 +1254,40 @@ function planTransition(assignments, focusedWindow, direction, state, minFrame, 
 // Geometry transitions (section 6.7)
 // --------------------------------------------------------------------------
 
+// --------------------------------------------------------------------------
+// Easing and animation timing
+// --------------------------------------------------------------------------
+
+// Base geometry transition duration (ms) and cap when scaled by KDE's global
+// AnimationDurationFactor (kwinrc [KDE], default 1.0).
+var BASE_ANIMATION_DURATION = 150;
+var MAX_ANIMATION_DURATION = 600;
+
+// KDE global animation factor sanitized: invalid/negative values fall back to
+// 1.0 and 0 is preserved (animations disabled).
+function animationFactor(factor) {
+    var n = Number(factor);
+    if (factor === undefined || factor === null || factor === "" || !isFinite(n) || n < 0) {
+        return 1;
+    }
+    return n;
+}
+
+// Effective animation duration in ms for the window transitions and the
+// selector slide. Returns 0 when animations are disabled or KDE's factor is 0,
+// and caps the scaled duration at MAX_ANIMATION_DURATION.
+function animationDuration(enabled, factor) {
+    if (!boolValue(enabled, true)) {
+        return 0;
+    }
+    var f = animationFactor(factor);
+    if (f === 0) {
+        return 0;
+    }
+    var duration = Math.round(BASE_ANIMATION_DURATION * f);
+    return Math.min(MAX_ANIMATION_DURATION, Math.max(0, duration));
+}
+
 // Ease-out cubic with progress clamped to [0, 1].
 function easeOutCubic(t) {
     var p = Number(t);

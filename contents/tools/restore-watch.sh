@@ -79,6 +79,32 @@ systemd_exec_arg() {
     printf '"%s"' "$s"
 }
 
+# Refuse to install helpers through symlinks or entries owned by another user.
+# The watcher later executes these files, so the 0700 helper directory and
+# copies must be real entries owned by the session user (SRS 2 / 9.3).
+check_helper_targets() {
+    local path
+    if [[ -L "$HELPER_DIR" ]] || { [[ -e "$HELPER_DIR" ]] && [[ ! -d "$HELPER_DIR" ]]; }; then
+        echo "Aviso: $HELPER_DIR no es un directorio seguro (enlace simbólico o tipo incorrecto); no se instaló el vigilante." >&2
+        return 1
+    fi
+    if [[ -e "$HELPER_DIR" && ! -O "$HELPER_DIR" ]]; then
+        echo "Aviso: $HELPER_DIR no pertenece al usuario actual; no se instaló el vigilante." >&2
+        return 1
+    fi
+    for path in "$HELPER" "$HELPER_WATCH"; do
+        if [[ -L "$path" ]]; then
+            echo "Aviso: $path es un enlace simbólico; no se instaló el vigilante." >&2
+            return 1
+        fi
+        if [[ -e "$path" && ( ! -f "$path" || ! -O "$path" ) ]]; then
+            echo "Aviso: $path no es un archivo regular del usuario actual; no se instaló el vigilante." >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
 write_units() {
     local env_home env_config env_data env_state exec_helper path_dest path_kwinrc
     if ! env_home="$(systemd_quote "HOME=$HOME")" \
@@ -92,7 +118,12 @@ write_units() {
         return 1
     fi
 
+    if ! check_helper_targets; then
+        return 1
+    fi
+
     install -d -m 0700 "$HELPER_DIR"
+    chmod 0700 "$HELPER_DIR"
     mkdir -p "$UNIT_DIR"
     if [[ "$SELF_DIR/native-arrows.sh" != "$HELPER" ]]; then
         install -m 0700 "$SELF_DIR/native-arrows.sh" "$HELPER"
@@ -110,6 +141,9 @@ write_units() {
             "" \
             "[Service]" \
             "Type=oneshot" \
+            "NoNewPrivileges=yes" \
+            "UMask=0077" \
+            "PrivateTmp=yes" \
             "Environment=$env_home" \
             "Environment=$env_config" \
             "Environment=$env_data" \

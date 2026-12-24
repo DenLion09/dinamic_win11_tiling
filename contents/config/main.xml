@@ -53,6 +53,10 @@
             <label>Integrar Super + clic y arrastrar en el tiling</label>
             <default>true</default>
         </entry>
+        <entry name="animationsEnabled" type="Bool">
+            <label>Animar las transiciones de geometría y el selector</label>
+            <default>true</default>
+        </entry>
         <entry name="debugLog" type="Bool">
             <label>Escribir registros de depuración en el diario</label>
             <default>false</default>

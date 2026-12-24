@@ -7,6 +7,14 @@ const mainQml = fs.readFileSync(
     new URL("../contents/ui/main.qml", import.meta.url),
     "utf8"
 );
+const mainXml = fs.readFileSync(
+    new URL("../contents/config/main.xml", import.meta.url),
+    "utf8"
+);
+const configUi = fs.readFileSync(
+    new URL("../contents/ui/config.ui", import.meta.url),
+    "utf8"
+);
 
 test("picker PlasmaCore.Dialog accepts pointer input (not outputOnly)", () => {
     // On Plasma 6.3 Wayland, outputOnly: true sets WindowTransparentForInput
@@ -35,17 +43,45 @@ test("auxiliary preview and limit-hint overlays are outputOnly dialogs", () => {
 });
 
 test("snap/transition geometry animates and reasserts the exact target", () => {
-    // Issue #11: fixed 150 ms OutCubic animation driven by a 16 ms timer,
+    // Issue #11/#19: configurable OutCubic animation driven by a 16 ms timer,
     // interpolating with Logic.animationRect and finishing on the exact target
     // before the remaining R13 reassertion passes.
-    assert.match(mainQml, /geometryAnimationDuration:\s*150\b/);
+    assert.match(mainQml,
+        /readonly property int geometryAnimationDuration:\s*Logic\.animationDuration\(\s*animationsEnabled,\s*kdeAnimationFactor\)/);
     assert.match(mainQml, /id:\s*geometryAnimTimer[\s\S]*?interval:\s*16\b/);
     assert.match(mainQml, /Logic\.animationRect\(a\.from, a\.to, t\)/);
     assert.match(mainQml, /function writeSnapGeometry\(window, rect, passes, animate\)/);
     assert.match(mainQml, /setFrameGeometry\(w, a\.to\)/);
     assert.match(mainQml, /queueReassert\(c\.window, c\.to, c\.passes\)/);
+    assert.match(mainQml, /geometryAnimationDuration > 0/);
     // POST_SNAP must wait for animations and pending writes.
     assert.match(mainQml, /if \(hasPendingGeometry\(\)\)/);
+});
+
+test("animationsEnabled and KDE's AnimationDurationFactor configure window and selector timing", () => {
+    assert.match(mainXml, /<entry name="animationsEnabled" type="Bool">[\s\S]*?<default>true<\/default>/);
+    assert.match(configUi, /name="kcfg_animationsEnabled"[\s\S]*?<property name="checked">\s*<bool>true<\/bool>/);
+    assert.match(mainQml,
+        /readonly property bool animationsEnabled:\s*Logic\.boolValue\(readSetting\("animationsEnabled",\s*true\),\s*true\)/);
+    assert.match(mainQml, /property real kdeAnimationFactor:\s*1\.0/);
+    assert.match(mainQml, /kwinrcUrl:\s*joinUrl\(configBaseUrl,\s*"kwinrc"\)/);
+    assert.match(mainQml,
+        /Settings\s*\{\s*id:\s*kdeAnimationSettings\s*location:\s*root\.kwinrcUrl\s*category:\s*"KDE"/);
+    const reload = mainQml.match(/function reloadKdeAnimationFactor\(\)[\s\S]*?\n    \}/);
+    assert.ok(reload, "reloadKdeAnimationFactor must exist");
+    assert.match(reload[0], /kdeAnimationSettings\.sync\(\)/);
+    assert.match(reload[0], /kdeAnimationSettings\.value\("AnimationDurationFactor",\s*1\.0\)/);
+    assert.match(reload[0], /Logic\.animationFactor\(/);
+    const configChanged = mainQml.match(/function onConfigChanged\(\)[\s\S]*?\n    \}/);
+    assert.ok(configChanged, "onConfigChanged must exist");
+    assert.match(configChanged[0], /reloadKdeAnimationFactor\(\)/);
+    const completed = mainQml.match(/Component\.onCompleted:\s*\{[\s\S]*?\n    \}/);
+    assert.ok(completed, "Component.onCompleted must exist");
+    assert.match(completed[0], /reloadKdeAnimationFactor\(\)/);
+    // The selector slide uses the same effective duration and does not slide
+    // when it resolves to 0 (disabled checkbox or KDE factor 0).
+    assert.match(mainQml,
+        /Behavior on y\s*\{\s*enabled:\s*root\.dragVisible && !root\.placeInstantly && root\.geometryAnimationDuration > 0\s*NumberAnimation\s*\{\s*duration:\s*root\.geometryAnimationDuration/);
 });
 
 test("mouse resize/drag geometry writes bypass animation", () => {
@@ -95,6 +131,9 @@ test("packaged install bootstraps native takeover and watcher from QML", () => {
         /var environment = Logic\.systemdEnvAssignment\(watcherToolVar, toolPath\)/);
     assert.match(mainQml, /var toolRef = Logic\.systemdExecVarRef\(watcherToolVar\)/);
     assert.match(mainQml, /bootstrapUnitService\.setValue\("Environment", environment\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("NoNewPrivileges", "yes"\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("UMask", "0077"\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("PrivateTmp", "yes"\)/);
     assert.match(mainQml,
         /bootstrapUnitService\.setValue\("ExecStart",\s*"\/bin\/bash "\s*\+\s*toolRef\s*\+\s*" install"\)/);
     assert.match(mainQml, /function watcherInstalled\(\)[\s\S]*?watcherState\.sync\(\)/);
@@ -175,6 +214,20 @@ test("minFrameSize cache reuses per-window values and invalidates on lifecycle/s
     assert.ok(lookup, "minFrameSize must exist");
     assert.match(lookup[0], /minFrameCache\[i\]\.window === window/);
     assert.match(lookup[0], /minFrameCache = minFrameCache\.concat\(\[\{ window: window, value: value \}\]\)/);
+    assert.match(lookup[0], /Logic\.normalizeMinFrame\(raw\)/);
+    assert.match(lookup[0], /if \(!valid\) warnDefaultMinFrame\(window\)/);
+    const warnDefault = mainQml.match(/function warnDefaultMinFrame\(window\)[\s\S]*?\n    \}/);
+    assert.ok(warnDefault, "warnDefaultMinFrame must exist");
+    assert.match(warnDefault[0], /warn\(/);
+    assert.match(warnDefault[0], /Logic\.MIN_FRAME\.width/);
+    assert.match(warnDefault[0], /Logic\.MIN_FRAME\.height/);
+    const dimZones = mainQml.match(/function refreshDimZones\(window\)[\s\S]*?\n    \}/);
+    assert.ok(dimZones, "refreshDimZones must exist");
+    assert.match(dimZones[0],
+        /Logic\.unfitZones\(i, activeArea, snapGap, minFrame\.width, minFrame\.height\)/);
+    const clamp = mainQml.match(/function clampRectToArea\(rect, area, minFrame\)[\s\S]*?\n    \}/);
+    assert.ok(clamp, "clampRectToArea must exist");
+    assert.match(clamp[0], /Logic\.normalizeMinFrame\(minFrame\)/);
     const invalidate = mainQml.match(/function invalidateMinFrameCache\(window\)[\s\S]*?\n    \}/);
     assert.ok(invalidate, "invalidateMinFrameCache must exist");
     assert.match(invalidate[0], /minFrameCache = \[\]/);

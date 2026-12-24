@@ -13,8 +13,9 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 > la apertura de KRunner al acoplar una ventana única, las transiciones
 > `Super` + flechas con intercambio automático, el redimensionado con
 > `Super+Shift` + flechas o con el gesto de resize del ratón y el aviso visual
-> de límite, transiciones suaves de 150 ms al acoplar, mover e intercambiar
-> ventanas, la pantalla de configuración y el instalador. El selector, el
+> de límite, transiciones suaves configurables al acoplar, mover e
+> intercambiar ventanas (150 ms escalados por la velocidad de animación global
+> de KDE, desactivables), la pantalla de configuración y el instalador. El selector, el
 > hover, el arrastre y Snap Assist ya cubren las 20 ranuras canónicas de la
 > barra de acción. Quedan para otra iteración las transiciones de pantalla
 > completa y la detección inmediata de cambios externos de geometría (R10);
@@ -78,7 +79,9 @@ panel) en zonas sin huecos ni solapes:
 | Foco | 25 % izquierda, 50 % centro y 25 % derecha |
 
 Las zonas demasiado pequeñas para el tamaño mínimo de una ventana se muestran
-atenuadas y no se pueden elegir.
+atenuadas y no se pueden elegir. Si una ventana no expone su tamaño mínimo, se
+usa un mínimo por defecto de marco completo de **175 × 133 px** (se registra un
+aviso en el diario) para no aceptar zonas demasiado pequeñas.
 
 ## Uso y atajos
 
@@ -182,7 +185,15 @@ ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 | `pickerColumns` | `4` | 1–7 | Número de columnas del selector |
 | `resizeStep` | `5` | 1–50 % | Paso de redimensionado con teclado |
 | `mouseResizeEnabled` | `true` | booleano | Integrar el gesto de resize del ratón en el tiling |
+| `animationsEnabled` | `true` | booleano | Animar las transiciones de geometría y el deslizamiento del selector |
 | `debugLog` | `false` | booleano | Escribir registros `[dinamic-win11-tiling]` en el diario de KWin |
+
+La duración de las animaciones es de 150 ms multiplicados por la velocidad de
+animación global de KDE (`kwinrc [KDE] AnimationDurationFactor`; `1.0` es
+normal y `0` desactiva las animaciones), con un máximo de 600 ms. Se lee con
+`QtCore.Settings` y se recarga al cambiar la configuración. Si desactivas
+`animationsEnabled` o el factor global es `0`, las ventanas se colocan de
+inmediato en su geometría final y el selector no se desliza.
 
 ## Instalación
 
@@ -275,6 +286,24 @@ mise run install-keep-native
 En ese modo las acciones `Meta+←/→/↑/↓` y `Meta+Shift+←/→` del script
 quedan sin atajo hasta que las reasignes en la configuración de atajos de
 KDE.
+
+## Seguridad y modelo de confianza
+
+El modelo de amenaza es la sesión KWin/Plasma del propio usuario: no hay
+ejecución remota ni escalada de privilegios. Para que el vigilante siga
+funcionando aunque se elimine el paquete, los ayudantes se copian a
+`${XDG_DATA_HOME:-$HOME/.local/share}/dinamic-win11-tiling/` con la carpeta y
+los archivos en modo `0700`, propiedad del usuario. Esto no pretende proteger
+frente a otro proceso que ya pueda escribir en los directorios XDG de ese
+mismo usuario, porque tal proceso ya controla su sesión.
+
+Antes de crear la carpeta o copiar los ayudantes, `restore-watch.sh` comprueba
+que el directorio y los archivos destino no sean enlaces simbólicos, que sean
+del tipo esperado y que pertenezcan al usuario actual; si la comprobación
+falla, avisa, deja `watcher.ini` como `unsupported` y no escribe unidades ni
+copias (se reintentará en la siguiente carga). Las unidades de servicio del
+vigilante y del arranque efímero fijan además `NoNewPrivileges=yes`,
+`UMask=0077` y `PrivateTmp=yes`.
 
 ## Limitaciones conocidas
 

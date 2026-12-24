@@ -6,7 +6,7 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
   implementado y empaquetado para publicación (v1.0.0): lógica pura en
-  `contents/code/logic.js` (42 tests en verde), overlay de UI en
+  `contents/code/logic.js` (46 tests en verde), overlay de UI en
   `contents/ui/main.qml` (picker `Meta+Z`, hover sobre maximizar, arrastre a
   banda superior, aplicación de snap con `planSnap`, Snap Assist/menú de
   huecos y decisión KRunner), transiciones de ventana `Super+flecha` con swap
@@ -16,7 +16,10 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   componentes `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y
   scripts de instalación; el aprovisionamiento empaquetado para la KDE Store,
   el vigilante de restauración y el empaquetador `mise run package` quedan
-  cubiertos por la suite (63 tests en total). El selector, el hover, el
+  cubiertos por la suite (69 tests en total). Incluye mínimo por defecto
+  `175 × 133 px` cuando falta `minFrame`, animación configurable con
+  `animationsEnabled` y factor global de KDE, y endurecimiento del vigilante.
+  El selector, el hover, el
   arrastre y Snap Assist cubren la barra de acción (§6.2). Quedan diferidos a
   otra iteración las transiciones de pantalla completa, la reacción inmediata
   a cambios externos de geometría (R10) y el reajuste automático por cambio de
@@ -74,6 +77,20 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   instala y la restauración al desinstalar queda degradada (requiere
   `contents/tools/native-arrows.sh restore` del paquete instalado antes de
   eliminarlo o repetir la operación con systemd disponible).
+- **Modelo de confianza y seguridad del vigilante:** el modelo de amenaza es
+  la sesión KWin/Plasma del propio usuario, sin ejecución remota ni escalada
+  de privilegios. El vigilante ejecuta una copia de los ayudantes en
+  `${XDG_DATA_HOME:-$HOME/.local/share}/dinamic-win11-tiling/` (carpeta y
+  archivos `0700`) para que siga operativo aunque se elimine el paquete; no se
+  defiende frente a otro proceso que ya pueda escribir en los directorios
+  XDG del mismo usuario, porque ese proceso ya controla la sesión. Antes de
+  instalar/copiar los ayudantes se comprueba que el directorio y los dos
+  archivos destino no sean enlaces simbólicos, que el directorio sea un
+  directorio real si existe y que ambos pertenezcan al usuario efectivo; si
+  la comprobación falla se avisa, se marca `watcher.ini` como `unsupported`
+  y no se escriben unidades ni copias. Las unidades de servicio (vigilante y
+  arranque efímero) fijan `NoNewPrivileges=yes`, `UMask=0077` y
+  `PrivateTmp=yes`.
 - **Matriz de compatibilidad (2026-12-21, prioridad 3 de la auditoría):**
 
   | Entorno | Estado |
@@ -184,7 +201,10 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   maximizar, arrastre a banda superior y Snap Assist) mediante el que se
   puede invocar `snapTo(S)`. Es un disparador global, no un estado de ventana.
 - **Ranuras no aptas:** zonas más pequeñas que el tamaño mínimo de la
-  ventana; se atenúan y no se pueden elegir.
+  ventana; se atenúan y no se pueden elegir. Si no se puede obtener el
+  mínimo de la ventana (proveedor ausente, `null` o dimensiones inválidas),
+  se usa el mínimo por defecto de marco completo `175 × 133 px` y se registra
+  un aviso, de modo que la comprobación falla cerrada.
 
 ## 4. Catálogo de layouts y ranuras canónicas
 
@@ -577,7 +597,9 @@ y Snap Assist) es ortogonal al grafo directo:
   `Lthird`, `Lwide`, `Lquarter`, `Rthird`, `Rwide`, `Rquarter`, `Cthird`,
   `Cwide`, `LtopThird`, `LbottomThird`, `RtopThird`, `RbottomThird`.
 - Si el destino está ocupado, se resuelve con R4 (libre, misma ranura, swap o
-  evict). Si no cumple el tamaño mínimo de la ventana, se rechaza sin cambios.
+  evict). Si no cumple el tamaño mínimo de la ventana, se rechaza sin cambios;
+  si el mínimo no está disponible o es inválido, se aplica el mínimo por
+  defecto `175 × 133 px` (con aviso en la UI).
 - Desde esas 12 ranuras también aplican las salidas globales: desacoplar a
   `FLOATING`, maximizar, minimizar (reserva) y fullscreen.
 
@@ -794,16 +816,25 @@ zonas.
   sesión de resize con ratón, los no-op y las operaciones que no cambian la
   geometría. La animación solo se aplica a ventanas visibles (no minimizadas ni
   fullscreen) y nunca mientras hay una sesión de resize con ratón activa.
-- **Parámetros (fijos):** duración `150 ms`, easing `Easing.OutCubic`,
-  interpolación por frame a ~16 ms y sin nueva clave de configuración. Se usan
-  valores fijos coherentes con la animación existente del overlay
-  (`NumberAnimation` de 150 ms con `Easing.OutCubic`) para no añadir ajustes
-  innecesarios; la duración y el easing quedan como constantes en `main.qml`.
+- **Parámetros (configurables):** duración base `150 ms` multiplicada por el
+  factor global de animación de KDE (`kwinrc [KDE] AnimationDurationFactor`,
+  equivalente a `animationTimeFactor` de KWin), con máximo `600 ms`; easing
+  `Easing.OutCubic` e interpolación por frame a ~16 ms. La clave propia
+  `animationsEnabled` (por defecto `true`) activa o desactiva tanto la
+  animación de ventanas como el deslizamiento del selector. El factor se lee
+  con `QtCore.Settings` (`location` de `kwinrc`, `category: "KDE"`) porque
+  `KWin.readConfig` solo lee el grupo `Script-<id>`; se cachea y se relee al
+  recargar la configuración, nunca en cada tick. Valores inválidos o negativos
+  del factor se sanean a `1.0`. Si `animationsEnabled` es `false` o el factor
+  es `0`, la duración efectiva es `0`: la geometría final se escribe de
+  inmediato sin ticks ni animación (conservando R13 y el objetivo exacto) y el
+  selector (`Behavior on y`) no se desliza.
 - **Cálculo:** `easeOutCubic(t)` y `animationRect(from, to, progress)` (lógica
   pura en `logic.js`) interpolan `x`, `y`, `width` y `height` con redondeo
-  entero en los frames intermedios. Al alcanzar `progress >= 1` se escribe el
-  rectángulo objetivo exacto de `planSnap`/`planResize`, nunca un valor
-  interpolado.
+  entero en los frames intermedios. `animationFactor` y `animationDuration`
+  sanean el factor KDE, aplican la clave de activación y el tope de 600 ms.
+  Al alcanzar `progress >= 1` se escribe el rectángulo objetivo exacto de
+  `planSnap`/`planResize`, nunca un valor interpolado.
 - **Reafirmación R13:** mientras una ventana está animándose no se ejecutan
   pasadas de reafirmación sobre geometrías intermedias. Al terminar la
   animación se escribe el objetivo exacto y comienzan las pasadas restantes de
@@ -899,7 +930,10 @@ registro.
   ocupación.
 - **R4. Resolver un snap (`resolveSnap(W, S, contexto)`).** Antes de aplicar
   nada se comprueba que `S` cumple el tamaño mínimo de `W`; si no, se rechaza
-  y todo queda como estaba. La resolución de `planSnap`/`planTransition`
+  y todo queda como estaba. Si el proveedor de `minFrame` no está disponible,
+  devuelve `null` o dimensiones inválidas, se usa el mínimo por defecto
+  `175 × 133 px` (mínimo de marco completo) y se registra aviso en la UI; el
+  motivo de rechazo sigue siendo el genérico `minFrame`. La resolución de `planSnap`/`planTransition`
   acepta un ámbito opcional `(screenName, desktopId)` y, si se omite, lo
   deriva de la asignación de la ventana enfocada; las asignaciones de otra
   pantalla/escritorio no se consideran ocupantes, no se intercambian ni se
@@ -999,7 +1033,8 @@ registro.
   flujo de teclado que exige modificador extra. Desplaza el borde del foco en
   la dirección indicada y ajusta inversamente a las ventanas adyacentes que
   tocan ese borde (sección 6.5), en pasos de `resizeStep`, sin solapes, dentro
-  del área útil, respetando `minFrame` y `snapGap`. El resultado se guarda como
+  del área útil, respetando `minFrame` (con el mínimo por defecto `175 × 133 px`
+  si no está disponible o es inválido) y `snapGap`. El resultado se guarda como
   `rect` efectivo con `resized: true`; un nuevo snap canónico o un `unsnap`
   reemplazan o descartan ese tamaño personalizado, mientras que el swap
   intercambia los `rect` efectivos (R15). Si el paso se recorta o es no-op por
@@ -1052,11 +1087,16 @@ defecto:
 | `pickerColumns` | `4` | Columnas del selector; rango 1–7 |
 | `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50 |
 | `mouseResizeEnabled` | `true` | Integrar `Super` + clic y arrastrar (`mode = resize`) en el tiling (sección 6.6 / R17) |
+| `animationsEnabled` | `true` | Animar las transiciones de geometría y el deslizamiento del selector; si es `false`, escritura inmediata |
 | `debugLog` | `false` | Log de depuración |
 
 Los booleanos aceptan `true`/`"true"`/`1`; los números se sanean con
 `clampNumber` dentro de rangos válidos. Estos defaults y rangos son los que
 usan `contents/config/main.xml`, `contents/ui/config.ui` y `main.qml`.
+Además, la duración efectiva de las animaciones se escala con `kwinrc [KDE]
+AnimationDurationFactor` (leído con `QtCore.Settings` y cacheado hasta la
+recarga de configuración), con base `150 ms` y tope `600 ms`; `0` desactiva
+las animaciones igual que `animationsEnabled = false` (sección 6.7).
 `Super+flecha` ejecuta transición/swap y `Super+Shift+flecha` ejecuta
 redimensionado (R16); ambos flujos están implementados en `main.qml`.
 
@@ -1078,12 +1118,15 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   emptyZones, settings, isFirstSnap)` (devuelve `'finder'`, `'gaps'` o
   `'none'`).
 - Planificación de snap: `normalizeSlot`, `assignmentOf`, `minFrameOf`,
-  `fitsSlot`, `mapSlotInto`, `planGroupSwap` y
+  `MIN_FRAME`, `normalizeMinFrame`, `fitsSlot`, `mapSlotInto`, `planGroupSwap` y
   `planSnap(assignments, window, targetSlot, minFrame, area, gap)`. `planSnap`
   devuelve `reject` / `noop` / `assign` / `swap` / `blockSwap` / `evict` con
   `moves`, `evicted` y `displacedReservations`. Una asignación `suspended`
   (ventana maximizada o en fullscreen) no se trata como `noop` cuando se
   acopla a su última ranura: es un `assign` y cuenta como primer acople.
+  `minFrameOf`/`normalizeMinFrame` aplican el mínimo por defecto `175 × 133 px`
+  cuando el mínimo falta, es `null`, lanza o tiene dimensiones no positivas/no
+  finitas; `fitsSlot`, `planSnap` y `planResize` fallan cerrados con él.
 - Coerción de configuración: `clampNumber`, `boolValue`.
 
 **Implementado (segundo corte, 2026-12-19):**
@@ -1192,8 +1235,14 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   ruta), así que se escribe sin comillas y con `%` duplicado. Rutas con
   espacios, comillas, `$`, `%`, `;`, `,` o `=` producen unidades válidas; si
   una ruta contiene caracteres de control, se avisa, se marca `watcher.ini`
-  como `unsupported` y no se escriben unidades.
-  Retira además la unidad efímera `dinamic-win11-tiling-bootstrap.service`. Si
+  como `unsupported` y no se escriben unidades. Antes de crear la carpeta o
+  copiar los ayudantes comprueba que `$HELPER_DIR`, `$HELPER` y
+  `$HELPER_WATCH` no sean enlaces simbólicos, que sean del tipo esperado y
+  que pertenezcan al usuario efectivo; si no, avisa, marca `watcher.ini`
+  como `unsupported` y no escribe unidades ni copias. La carpeta de ayudantes
+  y las copias quedan en modo `0700`; la unidad `.service` incluye
+  `NoNewPrivileges=yes`, `UMask=0077` y `PrivateTmp=yes`. Retira además la
+  unidad efímera `dinamic-win11-tiling-bootstrap.service`. Si
   `systemctl --user` falla se avisa sin abortar la instalación y se marca
   `watcher.ini` como `unsupported`.
 - Aprovisionamiento empaquetado en `contents/ui/main.qml`:
@@ -1263,10 +1312,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 42 tests en `tests/logic.test.mjs`, 9 de contrato de UI en
-  `tests/ui.test.mjs`, 10 de instalación/empaquetado en
+- Estado actual: 46 tests en `tests/logic.test.mjs`, 10 de contrato de UI en
+  `tests/ui.test.mjs`, 11 de instalación/empaquetado en
   `tests/install.test.mjs` y 2 del empaquetador de tienda en
-  `tests/package.test.mjs`; 63 en total, todos pasan con `mise run test`.
+  `tests/package.test.mjs`; 69 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares y orígenes de monitor negativos/mixtos con huecos, huecos,
   `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
@@ -1285,7 +1334,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   de vecinos, `minFrame`, `snapGap`, encogido, esquinas de dos ejes, ámbitos) y
   `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre),
   `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
-  `progress >= 1`). El contrato QML de `tests/ui.test.mjs` comprueba la
+  `progress >= 1`); `animationFactor`/`animationDuration` (factor KDE saneado,
+  clave `animationsEnabled` y tope de 600 ms). Las pruebas de mínimo cubren el valor por defecto
+  `175 × 133 px` y el rechazo/recorte cuando el proveedor falta, devuelve
+  `null` o da dimensiones inválidas, tanto en `fitsSlot`/`planSnap` como en
+  `planResize`. El contrato QML de `tests/ui.test.mjs` comprueba la
   animación de geometría, su cancelación/retarget, que el resize con ratón no
   se anime, el cableado del ámbito y la restauración suspendida en `main.qml`
   y el contrato del aprovisionamiento empaquetado (`DBusCall` a
@@ -1294,7 +1347,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   disponible), las optimizaciones de eficiencia (caché de hover, hit-test de
   tarjetas con una transformación, deduplicación de ticks de resize y
   reafirmación condicional, la caché de `minFrameSize` con su invalidación por
-  ventana/estado/sesión/entorno) y la restauración de atajos en lote con
+  ventana/estado/sesión/entorno, el aviso y uso del mínimo por defecto en
+  `minFrameSize`/`refreshDimZones`/`clampRectToArea`, la clave
+  `animationsEnabled`, la lectura cacheada de `kwinrc [KDE]` con
+  `QtCore.Settings` y el `Behavior on y` del selector) y la restauración de atajos en lote con
   ventana acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
   paquete copiado a `~/.local/share/kwin/scripts/` y herramientas simuladas
   (`gdbus`, `kwriteconfig6`, `kreadconfig6`, `systemctl`): ayudantes
@@ -1306,10 +1362,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   archivos), la vigilancia acotada a `$DEST`/`kwinrc`, la restauración en
   lote de atajos con fallo acotado que conserva el respaldo, la limpieza de
   temporales y la conservación de permisos al reescribir estado con el
-  fallback de awk, y la lectura de respaldos TSV heredados; los dos tests
-  nuevos cubren el escapado de unidades con rutas que contienen espacios,
-  comillas, `%`, `$`, `;`, `,` y `=`, y el rechazo sin escribir unidades ante
-  caracteres de control. El contrato de UI
+  fallback de awk, y la lectura de respaldos TSV heredados; los tests nuevos
+  cubren el escapado de unidades con rutas que contienen espacios, comillas,
+  `%`, `$`, `;`, `,` y `=`, el rechazo sin escribir unidades ante caracteres
+  de control y el rechazo de directorios/archivos de ayudantes que sean
+  enlaces simbólicos o ajenos, además del endurecimiento de la unidad del
+  servicio y del arranque efímero. El contrato de UI
   añade el reintento por paso, el timeout de 15 s, que `shortcutsReady` solo se
   active con el aprovisionamiento completo y el reintento del vigilante hasta
   `installed=true`. `tests/package.test.mjs` ejecuta
@@ -1699,6 +1757,44 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
     vez) y `ExecStart` referencia `${DINAMIC_WIN11_TILING_TOOL}`; las rutas
     con espacios o `%` dejan de rechazarse. Se añaden helpers puros
     `systemdEnvAssignment` y `systemdExecVarRef` en `logic.js`.
+- **Pendientes #17/#19: mínimo por defecto de `minFrame` (2026-12-24):** se
+  sustituye el comportamiento fail-open de `fitsSlot` (y el `1 × 1` implícito
+  de `planResize`) cuando no había un mínimo utilizable. `logic.js` define
+  `MIN_FRAME = { width: 175, height: 133 }` y `normalizeMinFrame`; `minFrameOf`
+  devuelve ese mínimo cuando `minFrame` es ausente, `null`, la función devuelve
+  `null`/invalida o lanza. El mínimo por defecto se aplica en `fitsSlot`
+  (snap, swaps, transiciones), `planSnap` y `planResize` (teclado y ratón),
+  manteniendo el motivo genérico `minFrame`. `main.qml` (`minFrameSize`) usa el
+  mismo mínimo, lo cachea y registra un aviso al recurrir a él; las zonas no
+  aptas se siguen atenuando con ese mínimo y `clampRectToArea` recorta con él.
+  Las pruebas que necesiten simular ventanas más pequeñas deben pasar un
+  `minFrame` explícito.
+- **Pendientes #17/#19: animación configurable (2026-12-24):** sustituye la
+  duración fija de 150 ms y la ausencia de clave de configuración de #11. Se
+  añade `animationsEnabled` (defecto `true`) en `main.xml`, `config.ui` y
+  `main.qml`, y la duración efectiva pasa a ser `150 ms × kwinrc [KDE]
+  AnimationDurationFactor`, saneada (valores inválidos/negativos → `1.0`),
+  con tope de `600 ms`. El factor se lee con un `QtCore.Settings` sobre
+  `kwinrc` y `category: "KDE"` (no con `KWin.readConfig`, que solo lee
+  `Script-<id>`), se cachea en `kdeAnimationFactor` y se relee en
+  `Component.onCompleted` y `onConfigChanged`, no en cada tick. Con la casilla
+  desactivada o factor `0`, la duración es `0`: `writeSnapGeometry` escribe el
+  objetivo final de inmediato sin ticks ni animación, conserva R13 y el
+  rectángulo exacto; el `Behavior on y` del selector usa la misma duración y
+  tampoco se desliza con `0`. La lógica pura queda en `animationFactor` y
+  `animationDuration`.
+- **Pendientes #17/#19: modelo de confianza del vigilante y endurecimiento
+  (2026-12-24):** se mantiene la copia de los ayudantes en
+  `~/.local/share/dinamic-win11-tiling` (carpeta y archivos `0700`) en lugar
+  de ejecutarlos desde la ruta empaquetada, porque el vigilante debe seguir
+  disponible tras eliminar o desinstalar el paquete. Se documenta el modelo de
+  amenaza (sesión del propio usuario, sin escalada de privilegios; no defiende
+  frente a un proceso que ya escriba en los XDG del usuario). Como
+  endurecimiento adicional, `restore-watch.sh` rechaza un directorio o
+  archivos de ayudantes que sean enlaces simbólicos o no pertenezcan al
+  usuario efectivo antes de crear/copiar nada, y las unidades `.service` del
+  vigilante y del arranque efímero de `main.qml` fijan `NoNewPrivileges=yes`,
+  `UMask=0077` y `PrivateTmp=yes`.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1777,12 +1873,11 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 No hay preguntas abiertas que bloqueen la implementación.
 
 - **Issue #19 (resto de prioridad 2 de la auditoría de rendimiento):**
-  animación de geometría configurable o respeto de la velocidad de animación
-  de KDE (pendiente de decisión) y fixture rápido para las pruebas de
-  instalación (excluido de este corte).
-- **Issue #17 (resto):** `fitsSlot` fail-closed con aviso cuando no se obtiene
-  el tamaño mínimo y modelo de confianza del vigilante (documentar la amenaza
-  o cambiar la ejecución desde la ruta empaquetada), pendientes de decisión.
+  fixture rápido para las pruebas de instalación (excluido de este corte);
+  la animación configurable ya está resuelta en este corte.
+- **Issue #17 (resto):** resuelto en este corte (mínimo por defecto
+  `175 × 133 px` fail-closed y modelo de confianza/endurecimiento del
+  vigilante documentados).
 - **Seguimiento de la prioridad 3:** i18n de la interfaz/KCM y avisos
   (actualmente solo en español, sin catálogos) y validación en vivo de
   multimonitor con DPI mixto/escalado fraccional.

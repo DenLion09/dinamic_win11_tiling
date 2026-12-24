@@ -51,10 +51,21 @@ PlasmaCore.Dialog {
     readonly property int pickerColumns: Logic.clampNumber(readSetting("pickerColumns", 4), 4, 1, 7)
     readonly property int resizeStep: Logic.clampNumber(readSetting("resizeStep", 5), 5, 1, 50)
     readonly property bool mouseResizeEnabled: Logic.boolValue(readSetting("mouseResizeEnabled", true), true)
+    readonly property bool animationsEnabled: Logic.boolValue(readSetting("animationsEnabled", true), true)
     readonly property bool debugLog: Logic.boolValue(readSetting("debugLog", false), false)
-    // Smooth geometry transitions (section 6.7): fixed values, coherent with
-    // the overlay's 150 ms OutCubic animation.
-    readonly property int geometryAnimationDuration: 150
+    // Smooth geometry transitions (section 6.7): base 150 ms scaled by KDE's
+    // global AnimationDurationFactor (kwinrc [KDE]), capped at 600 ms.
+    // KWin.readConfig only reads the Script-<id> group, so the global factor
+    // is read through a QtCore.Settings object and cached until reload.
+    property real kdeAnimationFactor: 1.0
+    readonly property int geometryAnimationDuration: Logic.animationDuration(
+        animationsEnabled, kdeAnimationFactor)
+
+    function reloadKdeAnimationFactor() {
+        kdeAnimationSettings.sync()
+        kdeAnimationFactor = Logic.animationFactor(
+            kdeAnimationSettings.value("AnimationDurationFactor", 1.0))
+    }
 
     function log(message) {
         if (debugLog) {
@@ -125,6 +136,7 @@ PlasmaCore.Dialog {
     readonly property string stateBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericStateLocation)
     readonly property string configBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation)
     readonly property string dataBaseUrl: StandardPaths.writableLocation(StandardPaths.GenericDataLocation)
+    readonly property string kwinrcUrl: joinUrl(configBaseUrl, "kwinrc")
     readonly property string stateDirUrl: joinUrl(stateBaseUrl, scriptId)
     readonly property string bootstrapIniUrl: stateDirUrl + "/bootstrap.ini"
     readonly property string backupIniUrl: stateDirUrl + "/native-arrow-shortcuts.ini"
@@ -296,6 +308,9 @@ PlasmaCore.Dialog {
         bootstrapUnit.setValue("Description", "Install Dinamic Win11 Tiling shortcut restore watcher")
         bootstrapUnit.sync()
         bootstrapUnitService.setValue("Type", "oneshot")
+        bootstrapUnitService.setValue("NoNewPrivileges", "yes")
+        bootstrapUnitService.setValue("UMask", "0077")
+        bootstrapUnitService.setValue("PrivateTmp", "yes")
         bootstrapUnitService.setValue("Environment", environment)
         bootstrapUnitService.setValue("ExecStart", "/bin/bash " + toolRef + " install")
         bootstrapUnitService.sync()
@@ -469,8 +484,11 @@ PlasmaCore.Dialog {
        : root.screenArea.y - height - root.shadowClearance
 
     Behavior on y {
-        enabled: root.dragVisible && !root.placeInstantly
-        NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+        enabled: root.dragVisible && !root.placeInstantly && root.geometryAnimationDuration > 0
+        NumberAnimation {
+            duration: root.geometryAnimationDuration
+            easing.type: Easing.OutCubic
+        }
     }
 
     function syncDialogSize() {
@@ -586,25 +604,38 @@ PlasmaCore.Dialog {
             && !window.fullScreen && !window.minimized
     }
 
+    function warnDefaultMinFrame(window) {
+        var name = window && window.caption ? " para " + window.caption : ""
+        warn("tamaño mínimo no disponible" + name + "; usando mínimo por defecto "
+            + Logic.MIN_FRAME.width + "×" + Logic.MIN_FRAME.height)
+    }
+
     function minFrameSize(window) {
-        if (!window) return null
+        if (!window) {
+            warnDefaultMinFrame(null)
+            return Logic.normalizeMinFrame(null)
+        }
         for (var i = 0; i < minFrameCache.length; i++) {
             if (minFrameCache[i].window === window) return minFrameCache[i].value
         }
-        var value = null
+        var raw = null
         try {
             var f = window.frameGeometry
             var c = window.clientGeometry
             var ms = window.minSize
             if (f && c && ms) {
-                value = {
+                raw = {
                     width: Math.max(1, ms.width + Math.max(0, f.width - c.width)),
                     height: Math.max(1, ms.height + Math.max(0, f.height - c.height))
                 }
             }
         } catch (e) {
-            value = null
+            raw = null
         }
+        var valid = !!raw && isFinite(raw.width) && isFinite(raw.height)
+            && raw.width > 0 && raw.height > 0
+        var value = Logic.normalizeMinFrame(raw)
+        if (!valid) warnDefaultMinFrame(window)
         minFrameCache = minFrameCache.concat([{ window: window, value: value }])
         return value
     }
@@ -622,12 +653,10 @@ PlasmaCore.Dialog {
     }
 
     function refreshDimZones(window) {
-        var minFrame = window ? minFrameSize(window) : null
+        var minFrame = minFrameSize(window)
         var out = []
         for (var i = 0; i < layouts.length; i++) {
-            out.push(minFrame
-                ? Logic.unfitZones(i, activeArea, snapGap, minFrame.width, minFrame.height)
-                : [])
+            out.push(Logic.unfitZones(i, activeArea, snapGap, minFrame.width, minFrame.height))
         }
         dimZonesByLayout = out
     }
@@ -711,8 +740,9 @@ PlasmaCore.Dialog {
     }
 
     function clampRectToArea(rect, area, minFrame) {
-        var mw = minFrame ? minFrame.width : 1
-        var mh = minFrame ? minFrame.height : 1
+        var mf = Logic.normalizeMinFrame(minFrame)
+        var mw = mf.width
+        var mh = mf.height
         var w = Math.min(area.width, Math.max(mw, rect ? rect.width : area.width))
         var h = Math.min(area.height, Math.max(mh, rect ? rect.height : area.height))
         var x = rect ? rect.x : area.x + (area.width - w) / 2
@@ -799,6 +829,7 @@ PlasmaCore.Dialog {
         clearNativeGeometryState(window)
         var total = passes === undefined ? 3 : passes
         var shouldAnimate = animate !== false
+            && geometryAnimationDuration > 0
             && total > 0
             && !window.minimized && !window.fullScreen
             && !resizeActive
@@ -1701,6 +1732,7 @@ PlasmaCore.Dialog {
     function onConfigChanged() {
         invalidateHoverPoll()
         invalidateMinFrameCache()
+        reloadKdeAnimationFactor()
         configRevision++
         if (!mouseResizeEnabled && resizeActive) cancelResizeSession(null)
         if (!snapAssist && assistOpen) closeAssist()
@@ -2290,6 +2322,7 @@ PlasmaCore.Dialog {
         } catch (e) {
         }
         console.info("[dinamic-win11-tiling] loaded, screens=" + Workspace.screens.length)
+        reloadKdeAnimationFactor()
         startBootstrap()
     }
 
@@ -2616,6 +2649,11 @@ PlasmaCore.Dialog {
             id: watcherState
             location: root.watcherIniUrl
             category: "watcher"
+        }
+        Settings {
+            id: kdeAnimationSettings
+            location: root.kwinrcUrl
+            category: "KDE"
         }
         Settings {
             id: bootstrapUnit

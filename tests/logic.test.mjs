@@ -16,11 +16,13 @@ const exported = [
     "cardGrid", "cardOrigin", "bandSpan", "unfitZones", "cycleZone",
     "zoneOccupied", "emptyZones", "occupiesAnyZone", "isReservedMinimized",
     "postSnapDecision", "normalizeSlot", "assignmentOf", "minFrameOf",
-    "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
+    "MIN_FRAME", "normalizeMinFrame", "fitsSlot", "mapSlotInto", "planGroupSwap", "planSnap",
     "planSuspendedRestore",
     "slotState", "layoutZoneForSlot", "planTransition",
     "assignmentRect", "planResize", "mouseResizeEdges", "mouseResizeDeltas",
     "easeOutCubic", "animationRect",
+    "BASE_ANIMATION_DURATION", "MAX_ANIMATION_DURATION",
+    "animationFactor", "animationDuration",
     "clampNumber", "boolValue",
     "systemdEnvAssignment", "systemdExecVarRef"
 ];
@@ -195,6 +197,33 @@ test("unfitZones reports zones smaller than the window minimum", () => {
     assert.deepEqual(Logic.unfitZones(focus, a, 0, 250, 100), ["left", "right"]);
     assert.deepEqual(Logic.unfitZones(focus, a, 0, 100, 700), ["left", "center", "right"]);
     assert.deepEqual(Logic.unfitZones(focus, a, 0, 100, 100), []);
+    assert.deepEqual(Logic.unfitZones(focus, area(0, 0, 600, 600), 0,
+        Logic.MIN_FRAME.width, Logic.MIN_FRAME.height), ["left", "right"]);
+});
+
+test("minFrameOf falls back to the 175x133 default for missing or invalid providers", () => {
+    assert.deepEqual(Logic.MIN_FRAME, { width: 175, height: 133 });
+    assert.deepEqual(Logic.minFrameOf(null, {}, null), Logic.MIN_FRAME);
+    assert.deepEqual(Logic.minFrameOf(undefined, {}, null), Logic.MIN_FRAME);
+    assert.deepEqual(Logic.minFrameOf(() => null, {}, null), Logic.MIN_FRAME);
+    assert.deepEqual(Logic.minFrameOf(() => ({ width: 0, height: 200 }), {}, null), Logic.MIN_FRAME);
+    assert.deepEqual(Logic.minFrameOf(() => ({ width: NaN, height: 200 }), {}, null), Logic.MIN_FRAME);
+    assert.deepEqual(Logic.minFrameOf(() => { throw new Error("boom"); }, {}, null), Logic.MIN_FRAME);
+    assert.deepEqual(Logic.minFrameOf({ width: 300, height: 200 }, {}, null), { width: 300, height: 200 });
+    assert.deepEqual(Logic.minFrameOf(() => ({ width: 250, height: 180 }), {}, null),
+        { width: 250, height: 180 });
+});
+
+test("fitsSlot applies the default minimum instead of failing open", () => {
+    const narrow = area(0, 0, 300, 266);
+    const left = Logic.slotAt(0, 0, 6, 12);
+    // 150x266 is narrower than the 175 px default minimum.
+    assert.equal(Logic.fitsSlot({}, left, null, narrow, 0), false);
+    assert.equal(Logic.fitsSlot({}, left, () => null, narrow, 0), false);
+    // An explicit valid minimum still allows the small slot.
+    assert.equal(Logic.fitsSlot({}, left, { width: 100, height: 100 }, narrow, 0), true);
+    // The default does not reject normal slots on a 1080p screen.
+    assert.equal(Logic.fitsSlot({}, left, null, area(0, 0, 1920, 1080), 0), true);
 });
 
 test("cycleZone wraps, honours the direction and skips unfit zones", () => {
@@ -327,6 +356,11 @@ test("planSnap assigns free slots, no-ops on the same slot and rejects unfit tar
     const moved = Logic.planSnap([mine], W, Logic.slotAt(6, 0, 6, 12), null, a, 0);
     assert.equal(moved.type, "assign");
     assert.equal(moved.previous, mine);
+
+    // Without a usable minFrame the default rejects a slot that is too small.
+    const narrow = area(0, 0, 300, 266);
+    assert.deepEqual(Logic.planSnap([], W, Logic.slotAt(0, 0, 6, 12), null, narrow, 0),
+        { type: "reject", reason: "minFrame" });
 });
 
 test("planSnap swaps 1-to-1 when the occupant fits the vacated slot", () => {
@@ -879,6 +913,29 @@ test("planResize shrinks the focus when the delta is negative and stops at its m
     assert.equal(p2.rects[1].rect.width, 1020);
 });
 
+test("planResize uses the 175x133 default minimum when minFrame is unavailable", () => {
+    const a = area(0, 0, 1920, 1080);
+    const W = { name: "W" }, X = { name: "X" };
+    const p = Logic.planResize([assignment(W, "Lhalf"), assignment(X, "Rhalf")], W,
+        { right: -1000 }, null, a, 0);
+    assert.equal(p.type, "resize");
+    assert.equal(p.applied.right, -(960 - 175));
+    assert.equal(p.focusedRect.width, 175);
+    assert.deepEqual(p.reasons, [{ edge: "right", reason: "minFrame", windows: [W] }]);
+
+    const p2 = Logic.planResize([assignment(W, "Lhalf"), assignment(X, "Rhalf")], W,
+        { right: 1000 }, () => null, a, 0);
+    assert.equal(p2.applied.right, 960 - 175);
+    assert.equal(p2.rects[1].rect.width, 175);
+    assert.deepEqual(p2.reasons, [{ edge: "right", reason: "minFrame", windows: [X] }]);
+
+    // Vertical default minimum is 133 px.
+    const p3 = Logic.planResize([assignment(W, "TL"), assignment(X, "BL")], W,
+        { down: -1000 }, null, a, 0);
+    assert.equal(p3.focusedRect.height, 133);
+    assert.deepEqual(p3.reasons, [{ edge: "down", reason: "minFrame", windows: [W] }]);
+});
+
 test("planResize supports corner drags (two axes) and ignores suspended or other-scope windows", () => {
     const a = area(0, 0, 1920, 1080);
     const W = { name: "W" }, X = { name: "X" }, Y = { name: "Y" };
@@ -1016,6 +1073,27 @@ test("animationRect interpolates and returns the exact target at the end", () =>
             assert.equal(Number.isInteger(r[k]), true);
         }
         assert.ok(r.width >= 1 && r.height >= 1);
+    }
+});
+
+test("animationDuration scales 150 ms by KDE's factor, caps at 600 ms and honours the toggle", () => {
+    assert.equal(Logic.BASE_ANIMATION_DURATION, 150);
+    assert.equal(Logic.MAX_ANIMATION_DURATION, 600);
+    assert.equal(Logic.animationDuration(true, 1), 150);
+    assert.equal(Logic.animationDuration(true, 0.5), 75);
+    assert.equal(Logic.animationDuration(true, 2), 300);
+    assert.equal(Logic.animationDuration(true, 4), 600);
+    assert.equal(Logic.animationDuration(true, 10), 600);
+    assert.equal(Logic.animationDuration(true, "1.5"), 225);
+    // Disabled checkbox or KDE factor 0 writes geometry immediately.
+    assert.equal(Logic.animationDuration(false, 1), 0);
+    assert.equal(Logic.animationDuration("false", 2), 0);
+    assert.equal(Logic.animationDuration(true, 0), 0);
+    assert.equal(Logic.animationDuration(true, "0"), 0);
+    // Invalid factors fall back to the normal 150 ms duration.
+    for (const invalid of [undefined, null, "", "abc", NaN, Infinity, -1]) {
+        assert.equal(Logic.animationFactor(invalid), 1);
+        assert.equal(Logic.animationDuration(true, invalid), 150);
     }
 });
 

@@ -16,9 +16,11 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   componentes `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y
   scripts de instalación; el aprovisionamiento empaquetado para la KDE Store,
   el vigilante de restauración y el empaquetador `mise run package` quedan
-  cubiertos por la suite (61 tests en total). Quedan diferidos a otra
-  iteración la barra de acción global (§6.2), las transiciones de fullscreen
-  y el ciclo completo R7–R11 fuera del alcance implementado. Ver §9 y §10.
+  cubiertos por la suite (63 tests en total). El selector, el hover, el
+  arrastre y Snap Assist cubren la barra de acción (§6.2). Quedan diferidos a
+  otra iteración las transiciones de pantalla completa, la reacción inmediata
+  a cambios externos de geometría (R10) y el reajuste automático por cambio de
+  geometría de pantalla (R11). Ver §9 y §10.
 - **Fecha:** 2026-12-19
 - **Proyecto:** `dinamic-win11-tiling`
 - **Repositorio:** `~/trabajo/dinamic_win11_tiling`
@@ -845,6 +847,16 @@ zonas.
   ventana de hasta 50 comprobaciones × 0,2 s (10 s totales), en lugar de hasta
   50 intentos por acción (hasta 60 s). Reintenta `setForeignShortcutKeys` solo
   para las acciones pendientes y conserva el respaldo/TSV de las que fallen.
+- **Caché de tamaño mínimo (`minFrameSize`):** `main.qml` mantiene una caché
+  por identidad de ventana con el `minFrame` calculado (incluido el resultado
+  nulo) para no recalcular geometría y tamaño mínimo de todas las ventanas en
+  cada tick de resize ni en planificaciones sucesivas. La entrada de una
+  ventana se invalida al añadirla o retirarla, cuando cambian sus propiedades
+  de tamaño/decoración o su estado (minimizar, maximizar/fullscreen), y la
+  caché completa se vacía al iniciar, terminar o cancelar una sesión de
+  resize, ante cambios de configuración o entorno y al destruir el componente.
+  La sesión de resize reutiliza así los mínimos durante todos sus ticks sin
+  alterar el contrato de `Logic`.
 
 ## 7. Reglas para ventanas en zonas (R1–R18)
 
@@ -1147,7 +1159,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `Super+Shift+flecha` usando `KGlobalAccel` por D-Bus (`gdbus`) y el respaldo
   en `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/native-arrow-shortcuts.ini`
   (con lectura de compatibilidad del antiguo `native-arrow-shortcuts.tsv`);
-  `reset-script` da de baja todas las acciones `Dinamic Win11 Tiling:*` del
+  los ayudantes fijan `umask 077`, crean y limpian sus temporales con `trap`
+  de salida/señales y conservan permisos al reescribir estado con el fallback
+  sin `kwriteconfig6`/`kreadconfig6`; `reset-script` da de baja todas las acciones `Dinamic Win11 Tiling:*` del
   componente `kwin` (manifiesto propio, claves de `kglobalshortcutsrc` y
   `allActionsForComponent`) para que se registren *fresh* con su secuencia
   declarada y no hereden `none` persistidos por `Autoloading`; `restore`
@@ -1232,7 +1246,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 **Pendiente para cortes posteriores:**
 
-- Barra de acción global (sección 6.2) y transiciones de fullscreen.
+- Transiciones de pantalla completa, reacción inmediata a cambios externos de
+  geometría (R10) y reajuste automático por cambio de geometría de pantalla
+  (R11). La barra de acción (§6.2) queda cubierta por el selector, el hover,
+  el arrastre y Snap Assist.
 
 ### 9.4 Referencias de implementación
 
@@ -1246,10 +1263,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 42 tests en `tests/logic.test.mjs`, 8 de contrato de UI en
-  `tests/ui.test.mjs`, 9 de instalación/empaquetado en
+- Estado actual: 42 tests en `tests/logic.test.mjs`, 9 de contrato de UI en
+  `tests/ui.test.mjs`, 10 de instalación/empaquetado en
   `tests/install.test.mjs` y 2 del empaquetador de tienda en
-  `tests/package.test.mjs`; 61 en total, todos pasan con `mise run test`.
+  `tests/package.test.mjs`; 63 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares y orígenes de monitor negativos/mixtos con huecos, huecos,
   `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
@@ -1276,8 +1293,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `ShortcutHandler`, unidad efímera con `/bin/bash` y aviso por systemd no
   disponible), las optimizaciones de eficiencia (caché de hover, hit-test de
   tarjetas con una transformación, deduplicación de ticks de resize y
-  reafirmación condicional) y la restauración de atajos en lote con ventana
-  acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
+  reafirmación condicional, la caché de `minFrameSize` con su invalidación por
+  ventana/estado/sesión/entorno) y la restauración de atajos en lote con
+  ventana acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
   paquete copiado a `~/.local/share/kwin/scripts/` y herramientas simuladas
   (`gdbus`, `kwriteconfig6`, `kreadconfig6`, `systemctl`): ayudantes
   autocontenidos en `contents/tools/`, ausencia de `qdbus6`/`dbus-send`,
@@ -1285,11 +1303,13 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   del paquete, degradación con aviso si systemd de usuario no está disponible,
   restauración por `auto-restore` al eliminar o desactivar el complemento
   desde Ajustes (limpieza de atajos, acciones del script, marcadores y
-  archivos), la vigilancia acotada a `$DEST`/`kwinrc` y la restauración en
-  lote de atajos con fallo acotado que conserva el respaldo, y la lectura de
-  respaldos TSV heredados; los dos tests nuevos cubren el escapado de unidades
-  con rutas que contienen espacios, comillas, `%`, `$`, `;`, `,` y `=`, y el
-  rechazo sin escribir unidades ante caracteres de control. El contrato de UI
+  archivos), la vigilancia acotada a `$DEST`/`kwinrc`, la restauración en
+  lote de atajos con fallo acotado que conserva el respaldo, la limpieza de
+  temporales y la conservación de permisos al reescribir estado con el
+  fallback de awk, y la lectura de respaldos TSV heredados; los dos tests
+  nuevos cubren el escapado de unidades con rutas que contienen espacios,
+  comillas, `%`, `$`, `;`, `,` y `=`, y el rechazo sin escribir unidades ante
+  caracteres de control. El contrato de UI
   añade el reintento por paso, el timeout de 15 s, que `shortcutsReady` solo se
   active con el aprovisionamiento completo y el reintento del vigilante hasta
   `installed=true`. `tests/package.test.mjs` ejecuta
@@ -1309,8 +1329,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   visual de límite. Pendiente también de validar en vivo la fluidez de las
   transiciones suaves de la sección 6.7 (snap, transiciones, swaps, resize con
   teclado) y que el arrastre/resize con ratón no se animan. Pendientes para
-  cortes posteriores: barra de acción global, fullscreen y reglas R1–R18
-  restantes.
+  cortes posteriores: transiciones de pantalla completa, detección inmediata
+  de cambios externos de geometría (R10) y reajuste automático por cambio de
+  geometría de pantalla (R11); la barra de acción global queda cubierta por el
+  selector, hover, arrastre y Snap Assist.
 - La resolución del conflicto de atajos nativos se valida con un servicio
   D-Bus simulado de `KGlobalAccel` en una sesión aislada (`native-arrows.sh
   takeover`/`restore`/`reset-script`/`auto-restore`, incluyendo respaldo,
@@ -1621,6 +1643,25 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 - **Corte de release 1.0.0 (2026-12-22):** se incrementa
   `KPlugin.Version` de `0.2.0` a `1.0.0`, se actualiza el estado de README/SRS
   y se añade `CHANGELOG.md` con el resumen del corte. Sin cambios funcionales.
+- **Auditoría #17: temporales y permisos (2026-12-24):** `native-arrows.sh`
+  fija `umask 077`, registra los temporales de `ini_delete`, `restore` y
+  `reset-script` en un array y los elimina siempre con `trap` de salida y
+  señales; el fallback sin `kwriteconfig6`/`kreadconfig6` conserva el modo del
+  archivo original al reemplazarlo (`chmod --reference`/`stat`). El vigilante
+  `restore-watch.sh` usa también `umask 077` y crea su carpeta de ayudantes y
+  copias con modo `0700`.
+- **Auditoría #19: caché de `minFrameSize` (2026-12-24):** `main.qml` añade
+  una caché por identidad de ventana que reutiliza el mínimo durante los ticks
+  de resize y las planificaciones, invalidando la entrada ante cambios de
+  tamaño/geometría/estado de la ventana y vaciándola al añadir/retirar
+  ventanas, en los límites de una sesión de resize, ante cambios de
+  configuración/entorno y en `Component.onDestruction`. Se mantiene el
+  contrato de `Logic` y la animación configurable queda pendiente. La issue
+  #17 deja además documentada la deriva de README/SRS (barra de acción y
+  estado de R10/R11) sin cambiar el comportamiento.
+- **Nota de alcance (2026-12-24):** la mejora de velocidad de la suite de
+  pruebas de instalación (fixture rápido) se deja fuera de este corte por
+  indicación del usuario.
 - **Empaquetado de tienda y primer release 1.0.0 (2026-12-21):** se define
   `scripts/package.mjs` (tarea `mise run package`) como fuente única del
   artefacto para la KDE Store: un `.kwinscript` (ZIP con `metadata.json` y
@@ -1735,10 +1776,13 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 No hay preguntas abiertas que bloqueen la implementación.
 
-- **Issue #19 (prioridad 2 de la auditoría de rendimiento):** animación de
-  geometría configurable o respeto de la velocidad de animación de KDE, caché
-  de `minFrameSize` por sesión/tick y fixture rápido para las pruebas de
-  instalación.
+- **Issue #19 (resto de prioridad 2 de la auditoría de rendimiento):**
+  animación de geometría configurable o respeto de la velocidad de animación
+  de KDE (pendiente de decisión) y fixture rápido para las pruebas de
+  instalación (excluido de este corte).
+- **Issue #17 (resto):** `fitsSlot` fail-closed con aviso cuando no se obtiene
+  el tamaño mínimo y modelo de confianza del vigilante (documentar la amenaza
+  o cambiar la ejecución desde la ruta empaquetada), pendientes de decisión.
 - **Seguimiento de la prioridad 3:** i18n de la interfaz/KCM y avisos
   (actualmente solo en español, sin catálogos) y validación en vivo de
   multimonitor con DPI mixto/escalado fraccional.

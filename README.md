@@ -14,8 +14,11 @@ Windows 11, la idea es la misma, adaptada a Plasma.
 > `Super` + flechas con intercambio automático, el redimensionado con
 > `Super+Shift` + flechas o con el gesto de resize del ratón y el aviso visual
 > de límite, transiciones suaves de 150 ms al acoplar, mover e intercambiar
-> ventanas, la pantalla de configuración y el instalador. Quedan para otra
-> iteración la barra de acción global y las transiciones de fullscreen.
+> ventanas, la pantalla de configuración y el instalador. El selector, el
+> hover, el arrastre y Snap Assist ya cubren las 20 ranuras canónicas de la
+> barra de acción. Quedan para otra iteración las transiciones de pantalla
+> completa y la detección inmediata de cambios externos de geometría (R10);
+> los cambios de geometría se detectan al planificar la siguiente operación.
 
 ## Qué podrás hacer
 
@@ -290,8 +293,9 @@ KDE.
   no hay restauración automática hasta que una carga posterior lo consiga:
   ejecuta `contents/tools/native-arrows.sh restore` antes de eliminar el
   complemento o usa `mise run uninstall`.
-- La barra de acción global (ranuras no básicas) y las transiciones de
-  pantalla completa quedan para una iteración posterior.
+- Las transiciones de pantalla completa y la reacción inmediata a cambios
+  externos de geometría (R10) quedan para una iteración posterior; los cambios
+  de geometría se detectan al planificar la siguiente operación.
 - Los textos de la interfaz, la pantalla de configuración y los avisos están
   solo en español; todavía no hay catálogos de traducción (i18n).
 - Si tienes instalado el script antiguo `win11-snap-overlay`, ambos usan

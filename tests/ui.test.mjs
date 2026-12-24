@@ -131,6 +131,9 @@ test("packaged install bootstraps native takeover and watcher from QML", () => {
         /var environment = Logic\.systemdEnvAssignment\(watcherToolVar, toolPath\)/);
     assert.match(mainQml, /var toolRef = Logic\.systemdExecVarRef\(watcherToolVar\)/);
     assert.match(mainQml, /bootstrapUnitService\.setValue\("Environment", environment\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("NoNewPrivileges", "yes"\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("UMask", "0077"\)/);
+    assert.match(mainQml, /bootstrapUnitService\.setValue\("PrivateTmp", "yes"\)/);
     assert.match(mainQml,
         /bootstrapUnitService\.setValue\("ExecStart",\s*"\/bin\/bash "\s*\+\s*toolRef\s*\+\s*" install"\)/);
     assert.match(mainQml, /function watcherInstalled\(\)[\s\S]*?watcherState\.sync\(\)/);

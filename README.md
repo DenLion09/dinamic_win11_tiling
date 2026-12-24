@@ -287,6 +287,24 @@ En ese modo las acciones `Meta+←/→/↑/↓` y `Meta+Shift+←/→` del scrip
 quedan sin atajo hasta que las reasignes en la configuración de atajos de
 KDE.
 
+## Seguridad y modelo de confianza
+
+El modelo de amenaza es la sesión KWin/Plasma del propio usuario: no hay
+ejecución remota ni escalada de privilegios. Para que el vigilante siga
+funcionando aunque se elimine el paquete, los ayudantes se copian a
+`${XDG_DATA_HOME:-$HOME/.local/share}/dinamic-win11-tiling/` con la carpeta y
+los archivos en modo `0700`, propiedad del usuario. Esto no pretende proteger
+frente a otro proceso que ya pueda escribir en los directorios XDG de ese
+mismo usuario, porque tal proceso ya controla su sesión.
+
+Antes de crear la carpeta o copiar los ayudantes, `restore-watch.sh` comprueba
+que el directorio y los archivos destino no sean enlaces simbólicos, que sean
+del tipo esperado y que pertenezcan al usuario actual; si la comprobación
+falla, avisa, deja `watcher.ini` como `unsupported` y no escribe unidades ni
+copias (se reintentará en la siguiente carga). Las unidades de servicio del
+vigilante y del arranque efímero fijan además `NoNewPrivileges=yes`,
+`UMask=0077` y `PrivateTmp=yes`.
+
 ## Limitaciones conocidas
 
 - No imita la agrupación visual de la barra de tareas de Windows 11.

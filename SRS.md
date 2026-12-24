@@ -6,7 +6,7 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
   implementado y empaquetado para publicación (v1.0.0): lógica pura en
-  `contents/code/logic.js` (42 tests en verde), overlay de UI en
+  `contents/code/logic.js` (46 tests en verde), overlay de UI en
   `contents/ui/main.qml` (picker `Meta+Z`, hover sobre maximizar, arrastre a
   banda superior, aplicación de snap con `planSnap`, Snap Assist/menú de
   huecos y decisión KRunner), transiciones de ventana `Super+flecha` con swap
@@ -16,7 +16,10 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   componentes `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y
   scripts de instalación; el aprovisionamiento empaquetado para la KDE Store,
   el vigilante de restauración y el empaquetador `mise run package` quedan
-  cubiertos por la suite (63 tests en total). El selector, el hover, el
+  cubiertos por la suite (69 tests en total). Incluye mínimo por defecto
+  `175 × 133 px` cuando falta `minFrame`, animación configurable con
+  `animationsEnabled` y factor global de KDE, y endurecimiento del vigilante.
+  El selector, el hover, el
   arrastre y Snap Assist cubren la barra de acción (§6.2). Quedan diferidos a
   otra iteración las transiciones de pantalla completa, la reacción inmediata
   a cambios externos de geometría (R10) y el reajuste automático por cambio de
@@ -74,6 +77,20 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   instala y la restauración al desinstalar queda degradada (requiere
   `contents/tools/native-arrows.sh restore` del paquete instalado antes de
   eliminarlo o repetir la operación con systemd disponible).
+- **Modelo de confianza y seguridad del vigilante:** el modelo de amenaza es
+  la sesión KWin/Plasma del propio usuario, sin ejecución remota ni escalada
+  de privilegios. El vigilante ejecuta una copia de los ayudantes en
+  `${XDG_DATA_HOME:-$HOME/.local/share}/dinamic-win11-tiling/` (carpeta y
+  archivos `0700`) para que siga operativo aunque se elimine el paquete; no se
+  defiende frente a otro proceso que ya pueda escribir en los directorios
+  XDG del mismo usuario, porque ese proceso ya controla la sesión. Antes de
+  instalar/copiar los ayudantes se comprueba que el directorio y los dos
+  archivos destino no sean enlaces simbólicos, que el directorio sea un
+  directorio real si existe y que ambos pertenezcan al usuario efectivo; si
+  la comprobación falla se avisa, se marca `watcher.ini` como `unsupported`
+  y no se escriben unidades ni copias. Las unidades de servicio (vigilante y
+  arranque efímero) fijan `NoNewPrivileges=yes`, `UMask=0077` y
+  `PrivateTmp=yes`.
 - **Matriz de compatibilidad (2026-12-21, prioridad 3 de la auditoría):**
 
   | Entorno | Estado |
@@ -1218,8 +1235,14 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   ruta), así que se escribe sin comillas y con `%` duplicado. Rutas con
   espacios, comillas, `$`, `%`, `;`, `,` o `=` producen unidades válidas; si
   una ruta contiene caracteres de control, se avisa, se marca `watcher.ini`
-  como `unsupported` y no se escriben unidades.
-  Retira además la unidad efímera `dinamic-win11-tiling-bootstrap.service`. Si
+  como `unsupported` y no se escriben unidades. Antes de crear la carpeta o
+  copiar los ayudantes comprueba que `$HELPER_DIR`, `$HELPER` y
+  `$HELPER_WATCH` no sean enlaces simbólicos, que sean del tipo esperado y
+  que pertenezcan al usuario efectivo; si no, avisa, marca `watcher.ini`
+  como `unsupported` y no escribe unidades ni copias. La carpeta de ayudantes
+  y las copias quedan en modo `0700`; la unidad `.service` incluye
+  `NoNewPrivileges=yes`, `UMask=0077` y `PrivateTmp=yes`. Retira además la
+  unidad efímera `dinamic-win11-tiling-bootstrap.service`. Si
   `systemctl --user` falla se avisa sin abortar la instalación y se marca
   `watcher.ini` como `unsupported`.
 - Aprovisionamiento empaquetado en `contents/ui/main.qml`:
@@ -1289,10 +1312,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 42 tests en `tests/logic.test.mjs`, 9 de contrato de UI en
-  `tests/ui.test.mjs`, 10 de instalación/empaquetado en
+- Estado actual: 46 tests en `tests/logic.test.mjs`, 10 de contrato de UI en
+  `tests/ui.test.mjs`, 11 de instalación/empaquetado en
   `tests/install.test.mjs` y 2 del empaquetador de tienda en
-  `tests/package.test.mjs`; 63 en total, todos pasan con `mise run test`.
+  `tests/package.test.mjs`; 69 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares y orígenes de monitor negativos/mixtos con huecos, huecos,
   `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
@@ -1339,10 +1362,12 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   archivos), la vigilancia acotada a `$DEST`/`kwinrc`, la restauración en
   lote de atajos con fallo acotado que conserva el respaldo, la limpieza de
   temporales y la conservación de permisos al reescribir estado con el
-  fallback de awk, y la lectura de respaldos TSV heredados; los dos tests
-  nuevos cubren el escapado de unidades con rutas que contienen espacios,
-  comillas, `%`, `$`, `;`, `,` y `=`, y el rechazo sin escribir unidades ante
-  caracteres de control. El contrato de UI
+  fallback de awk, y la lectura de respaldos TSV heredados; los tests nuevos
+  cubren el escapado de unidades con rutas que contienen espacios, comillas,
+  `%`, `$`, `;`, `,` y `=`, el rechazo sin escribir unidades ante caracteres
+  de control y el rechazo de directorios/archivos de ayudantes que sean
+  enlaces simbólicos o ajenos, además del endurecimiento de la unidad del
+  servicio y del arranque efímero. El contrato de UI
   añade el reintento por paso, el timeout de 15 s, que `shortcutsReady` solo se
   active con el aprovisionamiento completo y el reintento del vigilante hasta
   `installed=true`. `tests/package.test.mjs` ejecuta
@@ -1758,6 +1783,18 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   rectángulo exacto; el `Behavior on y` del selector usa la misma duración y
   tampoco se desliza con `0`. La lógica pura queda en `animationFactor` y
   `animationDuration`.
+- **Pendientes #17/#19: modelo de confianza del vigilante y endurecimiento
+  (2026-12-24):** se mantiene la copia de los ayudantes en
+  `~/.local/share/dinamic-win11-tiling` (carpeta y archivos `0700`) en lugar
+  de ejecutarlos desde la ruta empaquetada, porque el vigilante debe seguir
+  disponible tras eliminar o desinstalar el paquete. Se documenta el modelo de
+  amenaza (sesión del propio usuario, sin escalada de privilegios; no defiende
+  frente a un proceso que ya escriba en los XDG del usuario). Como
+  endurecimiento adicional, `restore-watch.sh` rechaza un directorio o
+  archivos de ayudantes que sean enlaces simbólicos o no pertenezcan al
+  usuario efectivo antes de crear/copiar nada, y las unidades `.service` del
+  vigilante y del arranque efímero de `main.qml` fijan `NoNewPrivileges=yes`,
+  `UMask=0077` y `PrivateTmp=yes`.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1838,9 +1875,9 @@ No hay preguntas abiertas que bloqueen la implementación.
 - **Issue #19 (resto de prioridad 2 de la auditoría de rendimiento):**
   fixture rápido para las pruebas de instalación (excluido de este corte);
   la animación configurable ya está resuelta en este corte.
-- **Issue #17 (resto):** modelo de confianza del vigilante (documentar la
-  amenaza o cambiar la ejecución desde la ruta empaquetada), pendiente de
-  implementación; el mínimo por defecto de `fitsSlot` ya está resuelto.
+- **Issue #17 (resto):** resuelto en este corte (mínimo por defecto
+  `175 × 133 px` fail-closed y modelo de confianza/endurecimiento del
+  vigilante documentados).
 - **Seguimiento de la prioridad 3:** i18n de la interfaz/KCM y avisos
   (actualmente solo en español, sin catálogos) y validación en vivo de
   multimonitor con DPI mixto/escalado fraccional.

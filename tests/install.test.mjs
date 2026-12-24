@@ -223,6 +223,9 @@ test("store package bootstraps its watcher and KCM removal restores shortcuts", 
         serviceText.includes(`ExecStart=/bin/bash "${helperDir}/native-arrows.sh" auto-restore`),
         "service unit must run the copied helper, not the repository"
     );
+    for (const line of ["NoNewPrivileges=yes", "UMask=0077", "PrivateTmp=yes"]) {
+        assert.ok(serviceText.includes(line), `watcher service must set ${line}`);
+    }
     const pathText = fs.readFileSync(pathUnit, "utf8");
     assert.ok(
         pathText.includes(`PathChanged=${dest}`),
@@ -463,6 +466,67 @@ test("watcher install degrades with a warning when systemd user is unavailable",
     const unitDir = path.join(e.xdgConfig, "systemd", "user");
     assert.ok(fs.existsSync(path.join(unitDir, "dinamic-win11-tiling-restore.path")));
     assert.ok(fs.existsSync(path.join(e.xdgData, "dinamic-win11-tiling/native-arrows.sh")));
+});
+
+test("watcher refuses symlinked helper targets and hardens its service", (t) => {
+    assert.match(restoreWatchSh, /^check_helper_targets\(\) \{/m);
+    assert.match(restoreWatchSh, /if ! check_helper_targets; then/);
+    assert.match(restoreWatchSh, /if \[\[ -L "\$HELPER_DIR" \]\]/);
+    assert.match(restoreWatchSh, /! -O "\$HELPER_DIR"/);
+    assert.match(restoreWatchSh, /if \[\[ -L "\$path" \]\]; then/);
+    assert.match(restoreWatchSh, /! -f "\$path" \|\| ! -O "\$path"/);
+    assert.ok(
+        restoreWatchSh.indexOf("if ! check_helper_targets; then")
+            < restoreWatchSh.indexOf('install -d -m 0700 "$HELPER_DIR"'),
+        "helper checks must run before creating/copying helpers"
+    );
+    for (const line of ["NoNewPrivileges=yes", "UMask=0077", "PrivateTmp=yes"]) {
+        assert.ok(restoreWatchSh.includes(line), `watcher unit must set ${line}`);
+    }
+
+    const e = makeEnvironment(t);
+    const dest = copyPackage(e);
+    const script = path.join(dest, "contents/tools/restore-watch.sh");
+    const helperDir = path.join(e.xdgData, "dinamic-win11-tiling");
+    const outside = path.join(e.root, "outside");
+    const unitDir = path.join(e.xdgConfig, "systemd", "user");
+    const stateFile = path.join(e.xdgState, "dinamic-win11-tiling", "watcher.ini");
+    fs.mkdirSync(outside);
+
+    // A symlinked helper directory must be rejected before writing helpers
+    // or units.
+    fs.symlinkSync(outside, helperDir, "dir");
+    let result = runRaw(e, script, ["install"]);
+    assert.equal(result.status, 0);
+    assert.match(result.stderr, /enlace simbólico/);
+    assert.deepEqual(fs.readdirSync(outside), []);
+    assert.equal(
+        fs.existsSync(path.join(unitDir, "dinamic-win11-tiling-restore.path")),
+        false
+    );
+    assert.equal(
+        fs.existsSync(path.join(unitDir, "dinamic-win11-tiling-restore.service")),
+        false
+    );
+    assert.match(fs.readFileSync(stateFile, "utf8"), /installed=unsupported/);
+
+    // A symlinked helper file must also be rejected without touching its
+    // target or copying the other helper.
+    fs.unlinkSync(helperDir);
+    fs.mkdirSync(helperDir, { mode: 0o700 });
+    const victim = path.join(outside, "victim.sh");
+    fs.writeFileSync(victim, "original\n");
+    fs.symlinkSync(victim, path.join(helperDir, "native-arrows.sh"));
+    result = runRaw(e, script, ["install"]);
+    assert.equal(result.status, 0);
+    assert.match(result.stderr, /enlace simbólico/);
+    assert.equal(fs.readFileSync(victim, "utf8"), "original\n");
+    assert.equal(fs.existsSync(path.join(helperDir, "restore-watch.sh")), false);
+    assert.equal(
+        fs.existsSync(path.join(unitDir, "dinamic-win11-tiling-restore.service")),
+        false
+    );
+    assert.match(fs.readFileSync(stateFile, "utf8"), /installed=unsupported/);
 });
 
 test("helper copies and state rewrites use private temp files and preserve modes", (t) => {

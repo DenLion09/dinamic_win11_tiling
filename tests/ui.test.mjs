@@ -169,6 +169,45 @@ test("efficiency contract: hover cache, resize dedupe, conditional reassert and 
     assert.match(reassert[0], /rectsNearlyEqual\(current, p\.rect, 0\.5\)/);
 });
 
+test("minFrameSize cache reuses per-window values and invalidates on lifecycle/session", () => {
+    assert.match(mainQml, /property var minFrameCache: \[\]/);
+    const lookup = mainQml.match(/function minFrameSize\(window\)[\s\S]*?\n    \}/);
+    assert.ok(lookup, "minFrameSize must exist");
+    assert.match(lookup[0], /minFrameCache\[i\]\.window === window/);
+    assert.match(lookup[0], /minFrameCache = minFrameCache\.concat\(\[\{ window: window, value: value \}\]\)/);
+    const invalidate = mainQml.match(/function invalidateMinFrameCache\(window\)[\s\S]*?\n    \}/);
+    assert.ok(invalidate, "invalidateMinFrameCache must exist");
+    assert.match(invalidate[0], /minFrameCache = \[\]/);
+    assert.match(invalidate[0], /minFrameCache = keep/);
+
+    const connect = mainQml.match(/function connectWindow\(window\)[\s\S]*?\n    \}/);
+    assert.ok(connect, "connectWindow must exist");
+    assert.match(connect[0], /minSizeChanged/);
+    assert.match(connect[0], /frameGeometryChanged/);
+    assert.match(connect[0], /if \(root\.resizeActive \|\| root\.hasPending\(window\)\) return/);
+    assert.match(connect[0], /root\.invalidateMinFrameCache\(window\)/);
+
+    const removed = mainQml.match(/function onWindowRemoved\(window\)[\s\S]*?\n    \}/);
+    assert.ok(removed, "onWindowRemoved must exist");
+    assert.match(removed[0], /invalidateMinFrameCache\(window\)/);
+    const started = mainQml.match(/function onResizeStarted\(window\)[\s\S]*?\n    \}/);
+    assert.ok(started, "onResizeStarted must exist");
+    assert.match(started[0], /invalidateMinFrameCache\(\)/);
+    for (const fn of ["cancelResizeSession", "finishResizeSession"]) {
+        const block = mainQml.match(new RegExp(`function ${fn}\\([^\\n]*\\)[\\s\\S]*?\\n    \\}`));
+        assert.ok(block, `${fn} must exist`);
+        assert.match(block[0], /invalidateMinFrameCache\(\)/);
+    }
+    for (const fn of ["onEnvironmentChanged", "onConfigChanged"]) {
+        const block = mainQml.match(new RegExp(`function ${fn}\\(\\)[\\s\\S]*?\\n    \\}`));
+        assert.ok(block, `${fn} must exist`);
+        assert.match(block[0], /invalidateMinFrameCache\(\)/);
+    }
+    const destroyed = mainQml.match(/Component\.onDestruction[\s\S]*?\n    \}/);
+    assert.ok(destroyed, "Component.onDestruction must exist");
+    assert.match(destroyed[0], /minFrameCache = \[\]/);
+});
+
 test("animations are cancelled/retargeted and completed on environment changes", () => {
     const cancelPending = mainQml.match(/function cancelPending[\s\S]*?\n    \}/);
     assert.ok(cancelPending, "cancelPending must exist");

@@ -407,6 +407,9 @@ PlasmaCore.Dialog {
     property var pendingWrites: []
     property var geometryAnimations: []
     property var assignments: []
+    // Per-window minFrameSize cache (SRS 6.8). Entries are invalidated on
+    // window lifecycle/state changes and cleared at resize-session boundaries.
+    property var minFrameCache: []
 
     // Post-snap / Snap Assist context.
     property var lastSnap: null
@@ -584,18 +587,38 @@ PlasmaCore.Dialog {
     }
 
     function minFrameSize(window) {
+        if (!window) return null
+        for (var i = 0; i < minFrameCache.length; i++) {
+            if (minFrameCache[i].window === window) return minFrameCache[i].value
+        }
+        var value = null
         try {
             var f = window.frameGeometry
             var c = window.clientGeometry
             var ms = window.minSize
-            if (!f || !c || !ms) return null
-            return {
-                width: Math.max(1, ms.width + Math.max(0, f.width - c.width)),
-                height: Math.max(1, ms.height + Math.max(0, f.height - c.height))
+            if (f && c && ms) {
+                value = {
+                    width: Math.max(1, ms.width + Math.max(0, f.width - c.width)),
+                    height: Math.max(1, ms.height + Math.max(0, f.height - c.height))
+                }
             }
         } catch (e) {
-            return null
+            value = null
         }
+        minFrameCache = minFrameCache.concat([{ window: window, value: value }])
+        return value
+    }
+
+    function invalidateMinFrameCache(window) {
+        if (!window) {
+            minFrameCache = []
+            return
+        }
+        var keep = []
+        for (var i = 0; i < minFrameCache.length; i++) {
+            if (minFrameCache[i].window !== window) keep.push(minFrameCache[i])
+        }
+        if (keep.length !== minFrameCache.length) minFrameCache = keep
     }
 
     function refreshDimZones(window) {
@@ -880,6 +903,18 @@ PlasmaCore.Dialog {
         if (!window || window.pid === -1) return
         if (knownWindows.indexOf(window) >= 0) return
         knownWindows = knownWindows.concat([window])
+        invalidateMinFrameCache(window)
+        connectSignal(window, "minSizeChanged", function () {
+            if (!root) return
+            root.invalidateMinFrameCache(window)
+        })
+        connectSignal(window, "frameGeometryChanged", function () {
+            if (!root) return
+            // During an active tiling resize or our own pending writes the
+            // geometry changes every frame; the session cache stays valid.
+            if (root.resizeActive || root.hasPending(window)) return
+            root.invalidateMinFrameCache(window)
+        })
         connectSignal(window, "interactiveMoveResizeStarted", function () {
             if (!root) return
             if (window.move && window.resizeable) {
@@ -900,14 +935,17 @@ PlasmaCore.Dialog {
         })
         connectSignal(window, "minimizedChanged", function () {
             if (!root) return
+            root.invalidateMinFrameCache(window)
             root.onWindowMinimizedChanged(window)
         })
         connectSignal(window, "maximizedAboutToChange", function (mode) {
             if (!root) return
+            root.invalidateMinFrameCache(window)
             root.onWindowSuspendedChanged(window, mode !== 0 || window.fullScreen)
         })
         connectSignal(window, "fullScreenChanged", function () {
             if (!root) return
+            root.invalidateMinFrameCache(window)
             root.onWindowSuspendedChanged(window, window.maximizeMode !== 0 || window.fullScreen)
         })
     }
@@ -1323,6 +1361,7 @@ PlasmaCore.Dialog {
 
     function onResizeStarted(window) {
         clearLimitHint()
+        invalidateMinFrameCache()
         if (pickerVisible) closePicker()
         if (assistOpen) closeAssist()
         if (uiState === "POST_SNAP") {
@@ -1592,6 +1631,7 @@ PlasmaCore.Dialog {
     // ------------------------------------------------------------------
     function onWindowRemoved(window) {
         invalidateHoverPoll()
+        invalidateMinFrameCache(window)
         if (resizeActive) cancelResizeSession(window)
         cancelPending(window)
         disconnectWindow(window)
@@ -1639,6 +1679,7 @@ PlasmaCore.Dialog {
 
     function onEnvironmentChanged() {
         invalidateHoverPoll()
+        invalidateMinFrameCache()
         clearLimitHint()
         completeAllAnimations()
         if (resizeActive) cancelResizeSession(null)
@@ -1659,6 +1700,7 @@ PlasmaCore.Dialog {
 
     function onConfigChanged() {
         invalidateHoverPoll()
+        invalidateMinFrameCache()
         configRevision++
         if (!mouseResizeEnabled && resizeActive) cancelResizeSession(null)
         if (!snapAssist && assistOpen) closeAssist()
@@ -2029,6 +2071,7 @@ PlasmaCore.Dialog {
         var s = resizeSession
         if (!s) return
         resizeSession = null
+        invalidateMinFrameCache()
         invalidateHoverPoll()
         clearLimitHint()
         for (var i = 0; i < s.snapshot.length; i++) {
@@ -2057,6 +2100,7 @@ PlasmaCore.Dialog {
             cancelled = true
         }
         resizeSession = null
+        invalidateMinFrameCache()
         invalidateHoverPoll()
         clearLimitHint()
         var i
@@ -2257,6 +2301,7 @@ PlasmaCore.Dialog {
         knownWindows = []
         pendingWrites = []
         geometryAnimations = []
+        minFrameCache = []
     }
 
     // ------------------------------------------------------------------

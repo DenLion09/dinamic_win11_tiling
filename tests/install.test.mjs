@@ -464,3 +464,81 @@ test("watcher install degrades with a warning when systemd user is unavailable",
     assert.ok(fs.existsSync(path.join(unitDir, "dinamic-win11-tiling-restore.path")));
     assert.ok(fs.existsSync(path.join(e.xdgData, "dinamic-win11-tiling/native-arrows.sh")));
 });
+
+test("helper copies and state rewrites use private temp files and preserve modes", (t) => {
+    assert.match(nativeArrowsSh, /umask 077/);
+    assert.match(nativeArrowsSh, /trap cleanup_temps EXIT/);
+    assert.match(nativeArrowsSh, /^preserve_mode\(\) \{$/m);
+    assert.match(nativeArrowsSh, /chmod --reference/);
+    assert.match(nativeArrowsSh, /tmp="\$\(mktemp "\$template"\)"/);
+    assert.equal((nativeArrowsSh.match(/\bmktemp\b/g) || []).length, 1);
+    assert.doesNotMatch(nativeArrowsSh, /mv "\$tmp"/);
+    assert.match(restoreWatchSh, /umask 077/);
+    assert.match(restoreWatchSh, /install -d -m 0700 "\$HELPER_DIR"/);
+    assert.match(restoreWatchSh, /install -m 0700 "\$SELF_DIR\/native-arrows\.sh" "\$HELPER"/);
+    assert.match(restoreWatchSh, /install -m 0700 "\$SELF_DIR\/restore-watch\.sh" "\$HELPER_WATCH"/);
+
+    const e = makeEnvironment(t);
+    const dest = copyPackage(e);
+    const helperDir = path.join(e.xdgData, "dinamic-win11-tiling");
+    run(e, path.join(dest, "contents/tools/restore-watch.sh"), ["install"]);
+    assert.equal(fs.statSync(helperDir).mode & 0o777, 0o700);
+    assert.equal(
+        fs.statSync(path.join(helperDir, "native-arrows.sh")).mode & 0o777,
+        0o700
+    );
+    assert.equal(
+        fs.statSync(path.join(helperDir, "restore-watch.sh")).mode & 0o777,
+        0o700
+    );
+
+    // Force the awk fallback (no kreadconfig6/kwriteconfig6) and a failed
+    // restore so both the INI delete and the legacy TSV rewrite run and remain
+    // on disk. Temp files must be gone and both files keep their original mode.
+    for (const tool of ["kwriteconfig6", "kreadconfig6"]) {
+        fs.rmSync(path.join(e.bin, tool), { force: true });
+    }
+    const stateDir = path.join(e.xdgState, "dinamic-win11-tiling");
+    fs.mkdirSync(stateDir, { recursive: true });
+    const cleared = {};
+    for (const name of NATIVE_NAMES) {
+        cleared[name] = [];
+    }
+    fs.writeFileSync(
+        path.join(e.fakeState, "kglobalaccel.json"),
+        JSON.stringify({ actions: cleared, unregistered: [] })
+    );
+    const tsv = path.join(stateDir, "native-arrow-shortcuts.tsv");
+    const ini = path.join(stateDir, "native-arrow-shortcuts.ini");
+    const tsvText = `Window Quick Tile Left\t[(${DEFAULT_NATIVE_KEYS["Window Quick Tile Left"]
+        .map((seq) => `[${seq.join(", ")}],`).join(" ")})]\n`;
+    fs.writeFileSync(tsv, tsvText, { mode: 0o640 });
+    fs.chmodSync(tsv, 0o640);
+    fs.writeFileSync(ini, "[native-shortcuts]\nWindow_Quick_Tile_Right=\n", {
+        mode: 0o640,
+    });
+    fs.chmodSync(ini, 0o640);
+    fs.rmSync(path.join(stateDir, "watcher.ini"), { force: true });
+
+    const result = runRaw(e, path.join(dest, "contents/tools/native-arrows.sh"), ["restore"], {
+        FAKE_KGLOBALACCEL_STUCK: "1",
+        DINAMIC_RESTORE_ATTEMPTS: "2",
+        DINAMIC_RESTORE_INTERVAL: "0",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /no se pudo restaurar/);
+    assert.equal(fs.statSync(tsv).mode & 0o777, 0o640);
+    assert.equal(fs.statSync(ini).mode & 0o777, 0o640);
+    assert.equal(fs.readFileSync(tsv, "utf8"), tsvText);
+    assert.doesNotMatch(fs.readFileSync(ini, "utf8"), /Window_Quick_Tile_Right/);
+    assert.deepEqual(fs.readdirSync(stateDir).sort(), [
+        "native-arrow-shortcuts.ini",
+        "native-arrow-shortcuts.tsv",
+    ]);
+
+    // reset-script uses the same registered temp helper for its action list.
+    const resetScript = nativeArrowsSh.match(/^reset_script\(\) \{[\s\S]*?\n\}/m);
+    assert.ok(resetScript, "reset_script must exist");
+    assert.match(resetScript[0], /new_temp "\$\{TMPDIR:-\/tmp\}\/dinamic-script-actions\.XXXXXX"/);
+    assert.match(resetScript[0], /rm -f "\$tmp"/);
+});

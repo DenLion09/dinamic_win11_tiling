@@ -12,6 +12,7 @@
 #
 # Usage: native-arrows.sh takeover|restore|reset-script|reset-legacy|unload-script|start-script|auto-restore
 set -euo pipefail
+umask 077
 
 ID="dinamic-win11-tiling"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -23,6 +24,44 @@ STATE_TSV="$STATE_DIR/native-arrow-shortcuts.tsv"
 BOOTSTRAP_MARKER="$STATE_DIR/bootstrap.ini"
 DEST="$DATA_HOME/kwin/scripts/$ID"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Temporary files created while rewriting state files. They are registered
+# here and removed on any exit (success, failure or signal) so an interrupted
+# run never leaves .XXXXXX files next to user state.
+TMP_FILES=()
+TMP_FILE=""
+
+cleanup_temps() {
+    local file
+    if [[ ${#TMP_FILES[@]} -gt 0 ]]; then
+        for file in "${TMP_FILES[@]}"; do
+            rm -f -- "$file"
+        done
+    fi
+    TMP_FILES=()
+}
+trap cleanup_temps EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+new_temp() {
+    local template="$1" tmp
+    tmp="$(mktemp "$template")"
+    TMP_FILES+=("$tmp")
+    TMP_FILE="$tmp"
+}
+
+preserve_mode() {
+    local source="$1" target="$2" mode=""
+    [[ -e "$source" ]] || return 0
+    if ! chmod --reference="$source" -- "$target" 2>/dev/null; then
+        mode="$(stat -c '%a' -- "$source" 2>/dev/null || true)"
+        if [[ -n "$mode" ]]; then
+            chmod "$mode" -- "$target" 2>/dev/null || true
+        fi
+    fi
+}
 
 # Native KWin actions bound by default to the same key sequences as the
 # script. The friendly names are part of KGlobalAccel's actionId lookup.
@@ -148,13 +187,15 @@ ini_delete() {
         kwriteconfig6 --file "$file" --group "$group" --key "$key" --delete
     else
         local tmp
-        tmp="$(mktemp "${file}.XXXXXX")"
+        new_temp "${file}.XXXXXX"
+        tmp="$TMP_FILE"
         awk -v g="[$group]" -v k="$key=" '
             /^\[/ { in_g = ($0 == g); print; next }
             in_g && index($0, k) == 1 { next }
             { print }
         ' "$file" > "$tmp"
-        mv "$tmp" "$file"
+        preserve_mode "$file" "$tmp"
+        mv -f -- "$tmp" "$file"
     fi
 }
 
@@ -390,7 +431,8 @@ restore() {
             rm -f "$STATE_TSV"
         else
             local tmp action legacy_keys keep failed_name
-            tmp="$(mktemp "${STATE_TSV}.XXXXXX")"
+            new_temp "${STATE_TSV}.XXXXXX"
+            tmp="$TMP_FILE"
             while IFS=$'\t' read -r action legacy_keys; do
                 keep=0
                 for failed_name in "${failed_names[@]}"; do
@@ -403,7 +445,8 @@ restore() {
                     printf '%s\t%s\n' "$action" "$legacy_keys" >> "$tmp"
                 fi
             done < "$STATE_TSV"
-            mv "$tmp" "$STATE_TSV"
+            preserve_mode "$STATE_TSV" "$tmp"
+            mv -f -- "$tmp" "$STATE_TSV"
         fi
     fi
 
@@ -443,7 +486,8 @@ list_script_actions() {
 reset_script() {
     need_gdbus
     local tmp count=0 failed=0
-    tmp="$(mktemp "${TMPDIR:-/tmp}/dinamic-script-actions.XXXXXX")"
+    new_temp "${TMPDIR:-/tmp}/dinamic-script-actions.XXXXXX"
+    tmp="$TMP_FILE"
     list_script_actions | LC_ALL=C sort -u > "$tmp"
     local action result
     while IFS= read -r action; do

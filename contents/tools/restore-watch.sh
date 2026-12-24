@@ -7,6 +7,7 @@
 # This helper ships inside the KWin package (contents/tools) and can be
 # executed by the systemd bootstrap unit written by main.qml on first load.
 set -euo pipefail
+umask 077
 
 ID="dinamic-win11-tiling"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -91,14 +92,15 @@ write_units() {
         return 1
     fi
 
-    mkdir -p "$HELPER_DIR" "$UNIT_DIR"
+    install -d -m 0700 "$HELPER_DIR"
+    mkdir -p "$UNIT_DIR"
     if [[ "$SELF_DIR/native-arrows.sh" != "$HELPER" ]]; then
-        cp "$SELF_DIR/native-arrows.sh" "$HELPER"
+        install -m 0700 "$SELF_DIR/native-arrows.sh" "$HELPER"
     fi
     if [[ "$SELF_DIR/restore-watch.sh" != "$HELPER_WATCH" ]]; then
-        cp "$SELF_DIR/restore-watch.sh" "$HELPER_WATCH"
+        install -m 0700 "$SELF_DIR/restore-watch.sh" "$HELPER_WATCH"
     fi
-    chmod +x "$HELPER" "$HELPER_WATCH"
+    chmod 0700 "$HELPER" "$HELPER_WATCH"
 
     {
         printf '%s\n' \

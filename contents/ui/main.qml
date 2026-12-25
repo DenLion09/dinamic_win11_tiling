@@ -47,6 +47,7 @@ PlasmaCore.Dialog {
     readonly property int activationDistance: Logic.clampNumber(readSetting("activationDistance", 150), 150, 80, 400)
     readonly property bool snapAssist: Logic.boolValue(readSetting("snapAssist", true), true)
     readonly property int snapGap: Logic.clampNumber(readSetting("snapGap", 0), 0, 0, 32)
+    readonly property int assistZonePadding: Logic.clampNumber(readSetting("assistZonePadding", 6), 6, 0, 24)
     readonly property bool finderOnAlone: Logic.boolValue(readSetting("finderOnAlone", true), true)
     readonly property int pickerColumns: Logic.clampNumber(readSetting("pickerColumns", 4), 4, 1, 7)
     readonly property int resizeStep: Logic.clampNumber(readSetting("resizeStep", 5), 5, 1, 50)
@@ -2539,15 +2540,19 @@ PlasmaCore.Dialog {
 
             delegate: QuickWindow.Window {
                 required property var modelData
+                // Visual inset only: emptyZones/zoneRect/planSnap keep the
+                // exact slot rect and the cards stay anchored to it.
+                readonly property var shapeRect: Logic.insetRect(modelData.rect,
+                    root.assistZonePadding)
 
                 title: "[dinamic-win11-tiling] assist-" + modelData.id
                 flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint | Qt.ToolTip
                 color: "transparent"
                 transientParent: null
-                x: modelData.rect.x
-                y: modelData.rect.y
-                width: Math.max(1, modelData.rect.width)
-                height: Math.max(1, modelData.rect.height)
+                x: shapeRect.x
+                y: shapeRect.y
+                width: Math.max(1, shapeRect.width)
+                height: Math.max(1, shapeRect.height)
                 visible: true
 
                 Rectangle {

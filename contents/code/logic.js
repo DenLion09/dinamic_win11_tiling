@@ -143,6 +143,26 @@ function zoneRectIn(originX, originY, width, height, zone) {
     };
 }
 
+// Visual inset of `rect` by `padding` pixels on every side. Purely visual:
+// callers keep snap/occupancy geometry on the original rect. Clamped so the
+// result always keeps at least 1 px and stays centred in tiny rects.
+function insetRect(rect, padding) {
+    var p = Number(padding);
+    var w = Math.max(1, rect.width);
+    var h = Math.max(1, rect.height);
+    if (!isFinite(p) || p <= 0) {
+        return { x: rect.x, y: rect.y, width: w, height: h };
+    }
+    var ix = Math.min(Math.round(p), Math.floor((w - 1) / 2));
+    var iy = Math.min(Math.round(p), Math.floor((h - 1) / 2));
+    return {
+        x: rect.x + ix,
+        y: rect.y + iy,
+        width: Math.max(1, w - 2 * ix),
+        height: Math.max(1, h - 2 * iy)
+    };
+}
+
 function rectRight(r) { return r.x + r.width; }
 function rectBottom(r) { return r.y + r.height; }
 

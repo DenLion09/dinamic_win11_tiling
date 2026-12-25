@@ -6,7 +6,7 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
   implementado y empaquetado para publicación (v1.0.0): lógica pura en
-  `contents/code/logic.js` (46 tests en verde), overlay de UI en
+  `contents/code/logic.js` (47 tests en verde), overlay de UI en
   `contents/ui/main.qml` (picker `Meta+Z`, hover sobre maximizar, arrastre a
   banda superior, aplicación de snap con `planSnap`, Snap Assist/menú de
   huecos y decisión KRunner), transiciones de ventana `Super+flecha` con swap
@@ -16,7 +16,7 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   componentes `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y
   scripts de instalación; el aprovisionamiento empaquetado para la KDE Store,
   el vigilante de restauración y el empaquetador `mise run package` quedan
-  cubiertos por la suite (69 tests en total). Incluye mínimo por defecto
+  cubiertos por la suite (71 tests en total). Incluye mínimo por defecto
   `175 × 133 px` cuando falta `minFrame`, animación configurable con
   `animationsEnabled` y factor global de KDE, y endurecimiento del vigilante.
   El selector, el hover, el
@@ -425,6 +425,15 @@ stateDiagram-v2
   Después se recalcula: si quedan zonas vacías y candidatas, las tarjetas
   pasan a la siguiente; si se acaban las candidatas pero quedan huecos, el
   menú sigue mostrando solo los huecos; si no quedan huecos, se cierra.
+- Cada hueco vacío se resalta con una forma que aplica un margen interno
+  uniforme configurable `assistZonePadding` (6 px por defecto, rango 0–24,
+  `Logic.insetRect`). El inset es solo visual: `emptyZones`, `zoneRect`,
+  `planSnap`, `planResize`, `snapGap` y la geometría real de acople conservan
+  el rectángulo exacto de la ranura, y las tarjetas siguen ancladas al
+  rectángulo exacto de la primera zona vacía. La ventana de la forma y su
+  `MouseArea` usan el rectángulo con inset, de modo que el área clicable
+  coincide con la forma y un clic en el margen no captura ni descarta el
+  asistente.
 - Se cierra con `Esc`, clic en zona resaltada, cambio de ventana activa,
   cierre de la ventana acoplada o cambio de escritorio/pantalla.
 
@@ -1083,6 +1092,7 @@ defecto:
 | `dragTopEnabled` | `true` | Arrastrar a banda superior activa selector |
 | `activationDistance` | `150` | Altura de la banda superior; rango 80–400 px |
 | `snapAssist` | `true` | Mostrar menú de huecos (Snap Assist) tras acoplar |
+| `assistZonePadding` | `6` | Margen interno visual (px) de las formas de huecos vacíos; rango 0–24 |
 | `finderOnAlone` | `true` | Abrir buscador de Plasma (KRunner) al primer acople si la ventana es la única abierta del escritorio actual y mismo monitor (sección 5.5 / R18) |
 | `pickerColumns` | `4` | Columnas del selector; rango 1–7 |
 | `resizeStep` | `5` | Paso de redimensionado en % del área útil en la dimensión de la flecha (redondeado, mínimo 1 px); rango 1–50 |
@@ -1105,7 +1115,8 @@ redimensionado (R16); ambos flujos están implementados en `main.qml`.
 ### 9.1 `contents/code/logic.js` (implementado)
 
 Lógica pura: catálogo de layouts, geometría, rejilla de tarjetas, banda
-superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
+superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config,
+incluido `insetRect` para el padding visual de los huecos vacíos.
 
 ### 9.2 `contents/code/logic.js` (implementado parcialmente)
 
@@ -1312,10 +1323,10 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 46 tests en `tests/logic.test.mjs`, 10 de contrato de UI en
+- Estado actual: 47 tests en `tests/logic.test.mjs`, 11 de contrato de UI en
   `tests/ui.test.mjs`, 11 de instalación/empaquetado en
   `tests/install.test.mjs` y 2 del empaquetador de tienda en
-  `tests/package.test.mjs`; 69 en total, todos pasan con `mise run test`.
+  `tests/package.test.mjs`; 71 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares y orígenes de monitor negativos/mixtos con huecos, huecos,
   `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
@@ -1335,7 +1346,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre),
   `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
   `progress >= 1`); `animationFactor`/`animationDuration` (factor KDE saneado,
-  clave `animationsEnabled` y tope de 600 ms). Las pruebas de mínimo cubren el valor por defecto
+  clave `animationsEnabled` y tope de 600 ms) e `insetRect` (padding uniforme
+  con recorte a 1 px en rectángulos diminutos y valores nulos/negativos sin
+  efecto). Las pruebas de mínimo cubren el valor por defecto
   `175 × 133 px` y el rechazo/recorte cuando el proveedor falta, devuelve
   `null` o da dimensiones inválidas, tanto en `fitsSlot`/`planSnap` como en
   `planResize`. El contrato QML de `tests/ui.test.mjs` comprueba la
@@ -1350,7 +1363,9 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   ventana/estado/sesión/entorno, el aviso y uso del mínimo por defecto en
   `minFrameSize`/`refreshDimZones`/`clampRectToArea`, la clave
   `animationsEnabled`, la lectura cacheada de `kwinrc [KDE]` con
-  `QtCore.Settings` y el `Behavior on y` del selector) y la restauración de atajos en lote con
+  `QtCore.Settings` y el `Behavior on y` del selector, y que las formas de
+  huecos vacíos usan `assistZonePadding` solo como inset visual sin desplazar
+  las tarjetas ni alterar `emptyZones`/`planSnap`) y la restauración de atajos en lote con
   ventana acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
   paquete copiado a `~/.local/share/kwin/scripts/` y herramientas simuladas
   (`gdbus`, `kwriteconfig6`, `kreadconfig6`, `systemctl`): ayudantes
@@ -1795,6 +1810,14 @@ superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config.
   usuario efectivo antes de crear/copiar nada, y las unidades `.service` del
   vigilante y del arranque efímero de `main.qml` fijan `NoNewPrivileges=yes`,
   `UMask=0077` y `PrivateTmp=yes`.
+- **Issue #24: padding visual en las formas de huecos vacíos (2026-12-25):**
+  se añade la clave `assistZonePadding` (0–24 px, 6 por defecto) en
+  `main.xml`, `config.ui` y `main.qml`, y el helper puro `insetRect` en
+  `logic.js`. Solo la ventana y el `MouseArea` de cada forma de hueco vacío
+  usan el rectángulo con inset; `emptyZones`, `zoneRect`, `planSnap`,
+  `planResize`, `snapGap` y la posición de `assistCardsWindow` conservan la
+  geometría exacta, de modo que el acople, la ocupación y el clic fuera de la
+  forma no cambian.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 

@@ -152,6 +152,11 @@ desacoplan a flotante o maximizan según la dirección.
   zona y vuelve a ella al salir si sigue disponible.
 - Al **cerrar** una ventana, su zona queda libre; las demás no se recolocan
   automáticamente.
+- Si cierras una ventana estando **acoplada en un hueco**, **maximizada** o en
+  **pantalla completa** y la vuelves a abrir, recupera su último tamaño
+  flotante válido (solo ancho × alto; la posición la decide KWin y se ajusta
+  al área útil). El script no puede impedir que algunas aplicaciones escriban
+  su propio tamaño al cerrarse, pero lo sustituye al reabrir.
 
 ### Snap Assist y menú de huecos
 

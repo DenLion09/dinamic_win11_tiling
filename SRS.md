@@ -6,7 +6,7 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
 
 - **Estado:** diseño validado por el usuario el 2026-12-19. Corte actual
   implementado y empaquetado para publicación (v1.0.0): lógica pura en
-  `contents/code/logic.js` (47 tests en verde), overlay de UI en
+  `contents/code/logic.js` (51 tests en verde), overlay de UI en
   `contents/ui/main.qml` (picker `Meta+Z`, hover sobre maximizar, arrastre a
   banda superior, aplicación de snap con `planSnap`, Snap Assist/menú de
   huecos y decisión KRunner), transiciones de ventana `Super+flecha` con swap
@@ -16,9 +16,10 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   componentes `LayoutCard.qml`/`AssistCard.qml`, configuración, metadata y
   scripts de instalación; el aprovisionamiento empaquetado para la KDE Store,
   el vigilante de restauración y el empaquetador `mise run package` quedan
-  cubiertos por la suite (71 tests en total). Incluye mínimo por defecto
+  cubiertos por la suite (76 tests en total). Incluye mínimo por defecto
   `175 × 133 px` cuando falta `minFrame`, animación configurable con
-  `animationsEnabled` y factor global de KDE, y endurecimiento del vigilante.
+  `animationsEnabled` y factor global de KDE, endurecimiento del vigilante y
+  memoria por aplicación del último tamaño flotante válido (issue #25, §6.3).
   El selector, el hover, el
   arrastre y Snap Assist cubren la barra de acción (§6.2). Quedan diferidos a
   otra iteración las transiciones de pantalla completa, la reacción inmediata
@@ -194,6 +195,12 @@ Assist y huecos configurables) sobre Plasma 6 / KWin 6 Wayland.
   ranura.
 - **`restoreRect`:** geometría flotante que tenía la ventana al entrar por
   primera vez en una ranura.
+- **Tamaño flotante recordado (`remembered-size`):** último tamaño ancho ×
+  alto válido de una ventana en estado flotante normal, guardado por identidad
+  de aplicación en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/remembered-geometry.ini`;
+  no guarda posición ni pantalla y se reaplica al reabrir la ventana. Es
+  independiente de `restoreRect` y de `rect`/`resized` de la ranura.
 - **`lastSlot`:** ranura recordada tras maximizar o pasar a fullscreen.
 - **Reserva minimizada:** asignación conservada mientras la ventana está
   minimizada, invisible para la ocupación.
@@ -633,6 +640,67 @@ y Snap Assist) es ortogonal al grafo directo:
   minimizada sigue minimizada y sin geometría), de modo que nunca quedan dos
   asignaciones sobre la misma ranura (R3/R8).
 
+#### Tamaño flotante recordado por aplicación (issue #25)
+
+- **Independencia de `restoreRect` y `rect`/`resized`:** `restoreRect` sigue
+  siendo la geometría flotante previa al primer acople y se restaura al
+  desacoplar (R5/R6). La memoria de tamaño flotante por aplicación es aparte y
+  no altera la persistencia de una ventana redimensionada dentro de una ranura
+  (`rect` + `resized: true`, §6.5/6.6).
+- **Mecanismo KWin/QML investigado:** KWin 6 no persiste la geometría de una
+  ventana entre cierre y reapertura; su `PlacementTracker` mantiene la memoria
+  en RAM por escritorio y la descarta en `windowRemoved`. La API QML de
+  `KWin::Window` expone `frameGeometry`, `maximizeMode`, `fullScreen`,
+  `minimized`, `tile`, `desktopFileName`, `resourceClass`, `resourceName`,
+  `frameGeometryChanged`, `interactiveMoveResizeFinished` y `closed`, pero no
+  una señal previa al cierre ni un hook para interceptar el guardado de la
+  aplicación. En Wayland el cierre puede iniciarlo la propia aplicación (por
+  ejemplo su botón CSD) y muchas aplicaciones KDE escriben su tamaño en su
+  propio `*staterc` al cerrarse (`KWindowConfig::saveWindowSize`). Por eso el
+  script no puede impedir esa escritura de la app, pero mantiene su propia
+  memoria autoritativa y la reaplica al abrir la ventana para que el tamaño de
+  la ranura no sea el efectivo.
+- **Clave e identidad:** la clave es por aplicación (`desktopFileName` si es
+  válido, con respaldo en `resourceClass` o `resourceName`) y solo se guarda
+  `{width, height}` redondeado. El estado se persiste como mapa JSON (clave
+  `sizes`, categoría `remembered-size`) en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/remembered-geometry.ini`,
+  sobrevive a recargas del script y no guarda posición, pantalla ni escritorio.
+  Entradas con claves o dimensiones inválidas se ignoran al cargar y al
+  serializar.
+- **Captura/actualización:** solo se captura un rectángulo válido cuando la
+  ventana está en estado flotante normal de usuario: viva, `normalWindow`, no
+  minimizada, sin `maximizeMode`, no fullscreen, no tileada nativamente, sin
+  asignación (`ZONED`) ni asignación suspendida o reserva minimizada, y sin
+  escrituras pendientes/reafirmación R13 ni sesión de resize de tiling activa.
+  Se captura la geometría flotante antes de acoplar (`applySnap`, previa a
+  crear la asignación), al terminar un movimiento/redimensionado interactivo
+  del usuario (`interactiveMoveResizeFinished`) que deje la ventana flotante,
+  y como tamaño inicial cuando una ventana flotante normal sin entrada previa
+  se estabiliza. Las geometrías de `ZONED`, animaciones, reafirmación R13,
+  `writeResizeGeometry`, `MAXIMIZED`, `FULLSCREEN`, minimizadas/suspendidas y
+  el fallback de `restoreRect` de R5 nunca se capturan.
+- **Olvido y actualización:** cerrar una ventana no borra su entrada, de modo
+  que si se cierra estando en un hueco, maximizada o en fullscreen se conserva
+  el último tamaño flotante válido. La entrada se sustituye cuando se captura
+  un tamaño flotante normal válido posterior; un tamaño inválido o una lectura
+  corrupta se descartan sin sobrescribir la memoria con la ranura.
+- **Reaplicación al abrir:** al añadir una ventana (`windowAdded`) o al
+  volver de minimizada/suspendida como flotante se encola una comprobación con
+  temporizador de 50 ms; tras ~150 ms (3 ticks, con timeout de 40 ticks) si la
+  ventana sigue siendo flotante normal y no está acoplada, maximizada,
+  fullscreen, minimizada ni tileada nativamente, se calcula
+  `rememberedWindowRect(current, remembered, area, minFrame)` (solo ancho ×
+  alto; conserva la posición que dio KWin, la recorta al área útil de la
+  pantalla actual y respeta el tamaño mínimo) y se aplica con
+  `writeSnapGeometry(window, target, 3, false)` (tres pasadas R13 en ~200 ms)
+  para ganar la carrera a la restauración inicial de la aplicación. Si la
+  ventana se abre maximizada, fullscreen, minimizada o ya acoplada, no se
+  escribe ni se captura nada. Si no existe entrada para la aplicación, se
+  guarda su tamaño flotante normal actual como referencia para futuras
+  reaperturas. Las ventanas ya abiertas al recargar el script no se
+  redimensionan: solo se carga el estado persistido.
+
 ### 6.4 Intercambio de ventanas por defecto
 
 El intercambio de ventanas forma parte del mismo flujo de transiciones y se
@@ -961,18 +1029,26 @@ registro.
   guarda `frameGeometry`. Si viene de `MAXIMIZED`/`FULLSCREEN`, se guarda la
   geometría restaurada que da KWin (o, si no se puede obtener, una ventana
   centrada al 70 % del área útil). Los saltos entre zonas y los swaps **no**
-  pisan `restoreRect`.
+  pisan `restoreRect`. `restoreRect` es independiente del tamaño flotante
+  recordado por aplicación (§6.3): se conserva aunque la ventana se cierre en
+  la ranura, y ni las geometrías de `MAXIMIZED`/`FULLSCREEN` ni el fallback
+  centrado al 70 % se guardan como tamaño recordado.
 - **R6. Desacoplar (`unsnap(W)`).** `Win+Down`, drop fuera de zona o pérdida de
   snap restauran `restoreRect` recortado al área útil de la pantalla actual y
   cumpliendo tamaño mínimo; se elimina la asignación y la ventana pasa a
-  `FLOATING`.
+  `FLOATING`. El desacople no captura la geometría de la ranura como tamaño
+  recordado: este solo se actualiza con geometría flotante normal válida
+  (§6.3).
 - **R7. Maximizar / fullscreen.** Al maximizar o entrar en fullscreen se libera
   la ranura (deja de contar como ocupada) pero se guarda `lastSlot` con su
   contexto. Al salir: si `lastSlot` sigue libre (ninguna asignación actual la
   solapa), la ventana sigue en la misma pantalla/escritorio y cabe, se
   reengancha a esa ranura y se reaplica la geometría; si no, `FLOATING`.
   Cuando otra ventana ocupa una ranura que era `lastSlot` de alguien, ese
-  `lastSlot` se invalida.
+  `lastSlot` se invalida. Maximizar o entrar en fullscreen no captura ni
+  actualiza el tamaño flotante recordado; si la ventana vuelve a `FLOATING`
+  (por `lastSlot` ocupado o restauración nativa), se reevalúa el tamaño
+  recordado aplicable (§6.3).
 - **R8. Minimizar.** La asignación se conserva como reserva
   (`reservedMinimized`): no ocupa hueco para Snap Assist ni candidatos, no
   bloquea el uso de la ranura por otras ventanas y puede ser desplazada. Si otra
@@ -984,7 +1060,9 @@ registro.
 - **R9. Cierre.** `windowRemoved` elimina la asignación al instante y libera la
   ranura. **No hay reflujo automático** de las demás ventanas ni se abre Snap
   Assist por cerrar una ventana. Si había overlays abiertos, el FSM de UI
-  decide refrescar o cerrar.
+  decide refrescar o cerrar. Cerrar no borra el tamaño flotante recordado de la
+  aplicación (se conserva el último tamaño flotante válido); al volver a abrir
+  la ventana se le reaplica (§6.3, issue #25).
 - **R10. Cambios externos de geometría.** Se ignoran variaciones producidas
   por escrituras propias pendientes, por `setMaximize`/`tile` provocados por
   nosotros o por un resize de tiling activo (sección 6.6, foco y vecinos). Si
@@ -1026,8 +1104,12 @@ registro.
   soltar (sección 6.6).
 - **R14. Límites conocidos.** No se reproduce la agrupación visual de la barra
   de tareas de Windows 11. Las asignaciones no se persisten entre recargas del
-  script (las ventanas quedan donde estén pero sin registro). Los overlays
-  propios no son ventanas de usuario.
+  script (las ventanas quedan donde estén pero sin registro). El tamaño
+  flotante recordado por aplicación sí se persiste en
+  `remembered-geometry.ini` y se reaplica al reabrir (§6.3). KWin no ofrece
+  hook previo al cierre, por lo que el script no puede impedir que la propia
+  aplicación escriba su tamaño en su estado; lo sustituye al reabrir. Los
+  overlays propios no son ventanas de usuario.
 - **R15. Intercambio por defecto en el flujo de transiciones.** Toda transición
   directa entre zonas cuya destino esté ocupado por una ventana visible se
   resuelve como intercambio 1-a-1 (`W ↔ X`) antes que como transición normal o
@@ -1116,7 +1198,11 @@ redimensionado (R16); ambos flujos están implementados en `main.qml`.
 
 Lógica pura: catálogo de layouts, geometría, rejilla de tarjetas, banda
 superior, zonas no aptas, ciclado de zonas, ocupación y coerción de config,
-incluido `insetRect` para el padding visual de los huecos vacíos.
+incluido `insetRect` para el padding visual de los huecos vacíos, y la memoria
+de tamaño flotante por aplicación (`appIdentity`,
+`validRememberedSize`, `isRememberableWindowState`, `rememberedSizeFor`,
+`rememberWindowSize`, `serializeRememberedSizes`, `parseRememberedSizes`,
+`rememberedWindowRect`).
 
 ### 9.2 `contents/code/logic.js` (implementado parcialmente)
 
@@ -1189,6 +1275,20 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
   - `animationRect(from, to, progress)` devuelve el rectángulo interpolado
     `{x, y, width, height}` con redondeo entero; en `progress >= 1` devuelve
     exactamente `to`.
+- Memoria de tamaño flotante (`§6.3`, issue #25, 2026-12-25):
+  - `appIdentity(info)` elige `desktopFileName`, con respaldo en
+    `resourceClass`/`resourceName`, rechazando claves vacías, excesivas o con
+    caracteres de control.
+  - `validRememberedSize`, `isRememberableWindowState`, `rememberedSizeFor` y
+    `rememberWindowSize` validan y actualizan de forma inmutable el mapa por
+    aplicación; solo aceptan estado flotante normal (rechazan `deleted`,
+    `minimized`, `maximizeMode`, `fullScreen`, `tiled`, `zoned`, `suspended`,
+    `reservedMinimized`, `busy`, `normalWindow=false`, `pid=-1` y tamaños no
+    positivos/no finitos).
+  - `serializeRememberedSizes`/`parseRememberedSizes` redondean, ordenan y
+    sanean el JSON persistido; `rememberedWindowRect(current, remembered,
+    area, minFrame)` aplica solo ancho × alto, conserva la posición actual,
+    recorta al área útil y respeta `minFrame`.
 
 ### 9.3 Componentes
 
@@ -1203,6 +1303,14 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
   transparente al input integrado en el propio `main.qml`, no enfocable y
   ajeno al FSM de UI). El `PlasmaCore.Dialog` del selector usa
   `outputOnly: false` para recibir clics en Wayland.
+- Memoria del tamaño flotante (issue #25): `main.qml` mantiene
+  `rememberedSizes`/`rememberedQueue`, persiste la clave `sizes` en
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dinamic-win11-tiling/remembered-geometry.ini`
+  con `QtCore.Settings` (categoría `remembered-size`) y reaplica el tamaño
+  recordado mediante la cola con temporizador de 50 ms y
+  `writeSnapGeometry(..., 3, false)`; los hooks de ciclo de vida, snap,
+  movimiento/resize interactivo, minimizado y suspensión alimentan la captura
+  sin tocar `restoreRect` ni `rect`/`resized`.
 - `contents/ui/LayoutCard.qml`, `contents/ui/AssistCard.qml`.
 - `metadata.json`, `contents/config/main.xml`, `contents/ui/config.ui`.
 - `contents/tools/native-arrows.sh` (con `takeover`, `restore`,
@@ -1323,10 +1431,10 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
 
 ## 10. Pruebas y criterios de aceptación
 
-- Estado actual: 47 tests en `tests/logic.test.mjs`, 11 de contrato de UI en
+- Estado actual: 51 tests en `tests/logic.test.mjs`, 12 de contrato de UI en
   `tests/ui.test.mjs`, 11 de instalación/empaquetado en
   `tests/install.test.mjs` y 2 del empaquetador de tienda en
-  `tests/package.test.mjs`; 71 en total, todos pasan con `mise run test`.
+  `tests/package.test.mjs`; 76 en total, todos pasan con `mise run test`.
 - Cubierto: teselado exacto de los 7 layouts, alineación al píxel en tamaños
   impares y orígenes de monitor negativos/mixtos con huecos, huecos,
   `zoneRect`/`zoneRectIn`, tarjetas, banda, zonas no aptas,
@@ -1346,9 +1454,13 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
   `mouseResizeEdges`/`mouseResizeDeltas` (gravedad y signos del arrastre),
   `easeOutCubic` y `animationRect` (transiciones suaves con objetivo exacto en
   `progress >= 1`); `animationFactor`/`animationDuration` (factor KDE saneado,
-  clave `animationsEnabled` y tope de 600 ms) e `insetRect` (padding uniforme
+  clave `animationsEnabled` y tope de 600 ms), `insetRect` (padding uniforme
   con recorte a 1 px en rectángulos diminutos y valores nulos/negativos sin
-  efecto). Las pruebas de mínimo cubren el valor por defecto
+  efecto) y la memoria de tamaño flotante (`appIdentity` con respaldo y
+  saneado, captura solo en flotante normal, rechazo de `ZONED`/`MAXIMIZED`/
+  `FULLSCREEN`/minimizada/suspendida/animada, persistencia JSON saneada y
+  `rememberedWindowRect` solo-tamaño con recorte al área útil y `minFrame`).
+  Las pruebas de mínimo cubren el valor por defecto
   `175 × 133 px` y el rechazo/recorte cuando el proveedor falta, devuelve
   `null` o da dimensiones inválidas, tanto en `fitsSlot`/`planSnap` como en
   `planResize`. El contrato QML de `tests/ui.test.mjs` comprueba la
@@ -1363,9 +1475,13 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
   ventana/estado/sesión/entorno, el aviso y uso del mínimo por defecto en
   `minFrameSize`/`refreshDimZones`/`clampRectToArea`, la clave
   `animationsEnabled`, la lectura cacheada de `kwinrc [KDE]` con
-  `QtCore.Settings` y el `Behavior on y` del selector, y que las formas de
+  `QtCore.Settings` y el `Behavior on y` del selector, que las formas de
   huecos vacíos usan `assistZonePadding` solo como inset visual sin desplazar
-  las tarjetas ni alterar `emptyZones`/`planSnap`) y la restauración de atajos en lote con
+  las tarjetas ni alterar `emptyZones`/`planSnap`, y la memoria de tamaño
+  flotante: INI `remembered-geometry.ini`, carga/guardado, captura antes de
+  acoplar, cola de reaplicación al añadir/restaurar, olvido al cerrar solo de
+  la cola pendiente y que animaciones, reafirmación R13, `writeResizeGeometry`
+  y el resize persistente nunca capturan tamaño recordado) y la restauración de atajos en lote con
   ventana acotada. `tests/install.test.mjs` valida el flujo empaquetado con el
   paquete copiado a `~/.local/share/kwin/scripts/` y herramientas simuladas
   (`gdbus`, `kwriteconfig6`, `kreadconfig6`, `systemctl`): ayudantes
@@ -1401,7 +1517,10 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
   acciones nativas liberadas por el instalador, resize con ratón y aviso
   visual de límite. Pendiente también de validar en vivo la fluidez de las
   transiciones suaves de la sección 6.7 (snap, transiciones, swaps, resize con
-  teclado) y que el arrastre/resize con ratón no se animan. Pendientes para
+  teclado) y que el arrastre/resize con ratón no se animan; así como la
+  reapertura de ventanas cerradas en un hueco, maximizadas o en fullscreen
+  para comprobar que recuperan su último tamaño flotante (issue #25).
+  Pendientes para
   cortes posteriores: transiciones de pantalla completa, detección inmediata
   de cambios externos de geometría (R10) y reajuste automático por cambio de
   geometría de pantalla (R11); la barra de acción global queda cubierta por el
@@ -1818,6 +1937,20 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
   `planResize`, `snapGap` y la posición de `assistCardsWindow` conservan la
   geometría exacta, de modo que el acople, la ocupación y el clic fuera de la
   forma no cambian.
+- **Issue #25: no recordar el tamaño en hueco, maximizada o fullscreen
+  (2026-12-25):** se mantiene `restoreRect` y su restauración en `unsnap`
+  (R5/R6), y se añade una memoria propia de solo tamaño (ancho × alto) por
+  aplicación en `remembered-geometry.ini` (§6.3). Solo se captura/actualiza en
+  estado flotante normal y se reaplica al reabrir con tres pasadas R13,
+  recortando al área útil y respetando `minFrame`. No se capturan geometrías
+  de `ZONED`, animaciones/reafirmación, `MAXIMIZED`/`FULLSCREEN`, reservas
+  minimizadas/suspendidas ni `writeResizeGeometry`; la persistencia de
+  `rect`/`resized: true` de las ranuras no cambia. Se documenta la limitación
+  de KWin/QML: no existe hook previo al cierre y la app puede escribir su
+  propio tamaño en su estado (por ejemplo `*staterc` de KDE); el script no
+  puede impedirlo, pero al reabrir sustituye ese tamaño por el último flotante
+  válido. Se añaden helpers puros y pruebas en `tests/logic.test.mjs` y
+  contratos QML en `tests/ui.test.mjs`.
 
 ## 12. Preguntas abiertas, resueltas y pendientes de confirmación
 
@@ -1890,6 +2023,13 @@ incluido `insetRect` para el padding visual de los huecos vacíos.
     restauración/limpieza de los ayudantes, `systemctl --user` para el vigilante
     (degradación con avisos si falta) y `kwriteconfig6`/`kreadconfig6` para los
     envoltorios de desarrollo. Detalle en §2, §9.3 y §11.
+13. **Resuelta (2026-12-25) — memoria del tamaño flotante por aplicación
+    (issue #25):** KWin no ofrece hook previo al cierre y las aplicaciones
+    pueden guardar su tamaño en su propio estado. Se decide que el script
+    guarde solo ancho × alto por aplicación (sin posición ni pantalla) cuando
+    la ventana está flotante normal y lo reaplique al reabrir, recortando al
+    área útil y respetando `minFrame`; `restoreRect` y `rect`/`resized` no
+    cambian. Detalle en §6.3, R5–R7/R9/R14 y §11.
 
 ### Pendientes
 

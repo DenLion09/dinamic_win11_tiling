@@ -24,6 +24,9 @@ const exported = [
     "BASE_ANIMATION_DURATION", "MAX_ANIMATION_DURATION",
     "animationFactor", "animationDuration",
     "clampNumber", "boolValue",
+    "appIdentity", "validRememberedSize", "isRememberableWindowState",
+    "rememberedSizeFor", "rememberWindowSize", "serializeRememberedSizes",
+    "parseRememberedSizes", "rememberedWindowRect",
     "systemdEnvAssignment", "systemdExecVarRef"
 ];
 
@@ -1129,6 +1132,126 @@ test("clampNumber and boolValue coerce config values safely", () => {
     assert.equal(Logic.boolValue("0", true), false);
     assert.equal(Logic.boolValue("1", false), true);
     assert.equal(Logic.boolValue("maybe", true), true);
+});
+
+function floatingState(extra = {}) {
+    return {
+        normalWindow: true,
+        pid: 1234,
+        deleted: false,
+        minimized: false,
+        maximizeMode: 0,
+        fullScreen: false,
+        tiled: false,
+        zoned: false,
+        suspended: false,
+        reservedMinimized: false,
+        busy: false,
+        ...extra
+    };
+}
+
+test("appIdentity prefers desktopFileName and falls back to class/name", () => {
+    assert.equal(Logic.appIdentity({ desktopFileName: " org.kde.dolphin ", resourceClass: "dolphin" }),
+        "org.kde.dolphin");
+    assert.equal(Logic.appIdentity({ desktopFileName: "", resourceClass: "konsole", resourceName: "konsole" }),
+        "konsole");
+    assert.equal(Logic.appIdentity({ desktopFileName: null, resourceClass: "  ", resourceName: "firefox" }),
+        "firefox");
+    assert.equal(Logic.appIdentity({ desktopFileName: "", resourceClass: "", resourceName: "" }), "");
+    assert.equal(Logic.appIdentity(null), "");
+    assert.equal(Logic.appIdentity({ desktopFileName: "a\nb", resourceClass: "dolphin" }), "dolphin");
+});
+
+test("remembered floating size only captures normal floating windows", () => {
+    const key = "org.kde.dolphin";
+    const rect = { x: 10, y: 20, width: 800.4, height: 600.6 };
+    const empty = {};
+    const first = Logic.rememberWindowSize(empty, key, rect, floatingState());
+    assert.deepEqual(first, { "org.kde.dolphin": { width: 800, height: 601 } });
+    assert.deepEqual(empty, {}, "update must not mutate the previous store");
+    assert.deepEqual(Logic.rememberedSizeFor(first, key), { width: 800, height: 601 });
+    assert.equal(Logic.rememberedSizeFor(first, "other"), null);
+
+    // Same size returns the same reference (callers skip syncing).
+    const again = Logic.rememberWindowSize(first, key, { width: 800, height: 601 }, floatingState());
+    assert.equal(again, first);
+    // Another app / different size updates immutably.
+    const other = Logic.rememberWindowSize(first, "org.kde.konsole",
+        { width: 900, height: 500 }, floatingState());
+    assert.notEqual(other, first);
+    assert.deepEqual(other[key], { width: 800, height: 601 });
+    assert.deepEqual(other["org.kde.konsole"], { width: 900, height: 500 });
+
+    // Every non-floating/unsafe state is ignored and keeps the previous value.
+    const rejected = [
+        floatingState({ deleted: true }),
+        floatingState({ minimized: true }),
+        floatingState({ maximizeMode: 3 }),
+        floatingState({ fullScreen: true }),
+        floatingState({ tiled: true }),
+        floatingState({ zoned: true }),
+        floatingState({ suspended: true }),
+        floatingState({ reservedMinimized: true }),
+        floatingState({ busy: true }),
+        floatingState({ normalWindow: false }),
+        floatingState({ pid: -1 })
+    ];
+    for (const state of rejected) {
+        const unchanged = Logic.rememberWindowSize(first, key,
+            { width: 1920, height: 1080 }, state);
+        assert.equal(unchanged, first, JSON.stringify(state));
+    }
+    for (const invalid of [null, undefined, { width: 0, height: 100 },
+        { width: -5, height: 10 }, { width: NaN, height: 10 }, { width: Infinity, height: 10 }]) {
+        assert.equal(Logic.rememberWindowSize(first, key, invalid, floatingState()), first);
+    }
+    assert.equal(Logic.rememberWindowSize(first, "", rect, floatingState()), first);
+    assert.equal(Logic.rememberWindowSize(first, "__proto__", rect, floatingState()), first);
+});
+
+test("remembered size persistence sanitizes malformed data and round-trips", () => {
+    const store = {
+        "org.kde.konsole": { width: 900, height: 500 },
+        "org.kde.dolphin": { width: 800, height: 601 }
+    };
+    const serialized = Logic.serializeRememberedSizes(store);
+    assert.equal(serialized, '{"org.kde.dolphin":{"width":800,"height":601},"org.kde.konsole":{"width":900,"height":500}}');
+    assert.deepEqual(Logic.parseRememberedSizes(serialized), store);
+    assert.deepEqual(Logic.parseRememberedSizes(""), {});
+    assert.deepEqual(Logic.parseRememberedSizes("not json"), {});
+    assert.deepEqual(Logic.parseRememberedSizes("[]"), {});
+    assert.deepEqual(Logic.parseRememberedSizes('{"a":{"width":0,"height":5},"b":{"width":10,"height":20}}'),
+        { b: { width: 10, height: 20 } });
+    assert.deepEqual(Logic.parseRememberedSizes(
+        '{"__proto__":{"width":10,"height":20},"constructor":{"width":10,"height":20},"x\\ny":{"width":10,"height":20}}'), {});
+    assert.equal(Logic.serializeRememberedSizes({ bad: { width: 0, height: 1 } }), "{}");
+});
+
+test("rememberedWindowRect applies size only, clamps to area and minFrame", () => {
+    const a = area(100, 50, 1000, 800);
+    const size = { width: 600, height: 400 };
+    // Keeps current position, changing only the size.
+    assert.deepEqual(Logic.rememberedWindowRect(
+        { x: 150, y: 180, width: 960, height: 800 }, size, a, null),
+        { x: 150, y: 180, width: 600, height: 400 });
+    // Clamps into the work area when keeping the top-left would overflow.
+    assert.deepEqual(Logic.rememberedWindowRect(
+        { x: 900, y: 700, width: 300, height: 200 }, size, a, null),
+        { x: 500, y: 450, width: 600, height: 400 });
+    // Respects minFrame; area fit wins when minFrame exceeds the area.
+    assert.deepEqual(Logic.rememberedWindowRect({ x: 100, y: 50, width: 200, height: 200 },
+        { width: 100, height: 100 }, a, { width: 300, height: 250 }),
+        { x: 100, y: 50, width: 300, height: 250 });
+    assert.deepEqual(Logic.rememberedWindowRect({ x: 100, y: 50, width: 200, height: 200 },
+        { width: 5000, height: 5000 }, a, null),
+        { x: 100, y: 50, width: 1000, height: 800 });
+    // Without a current geometry, center inside the area.
+    assert.deepEqual(Logic.rememberedWindowRect(null, { width: 400, height: 300 }, a, null),
+        { x: 400, y: 300, width: 400, height: 300 });
+    assert.equal(Logic.rememberedWindowRect(null, null, a, null), null);
+    assert.equal(Logic.rememberedWindowRect(null, size, null, null), null);
+    assert.equal(Logic.rememberedWindowRect(null, { width: 0, height: 1 }, a, null), null);
 });
 
 test("systemd helpers build safe Environment assignments and ExecStart references", () => {

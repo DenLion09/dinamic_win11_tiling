@@ -1369,6 +1369,200 @@ function boolValue(value, fallback) {
 }
 
 // --------------------------------------------------------------------------
+// Remembered floating size (R5/R6/R7, section 6.3)
+// --------------------------------------------------------------------------
+//
+// KWin itself does not persist window geometry across close/reopen; apps save
+// their own window size on close (e.g. KWindowConfig's per-screen state).
+// Since KWin scripts have no pre-close hook, the script keeps the last valid
+// floating size per application and reapplies it when a new window opens.
+
+function rememberedKeyValid(key) {
+    if (typeof key !== "string") {
+        return false;
+    }
+    var text = key.trim();
+    if (!text || text.length > 512) {
+        return false;
+    }
+    if (text === "__proto__" || text === "constructor" || text === "prototype") {
+        return false;
+    }
+    return !/[\u0000-\u001f\u007f]/.test(text);
+}
+
+// Stable per-application identity exposed by KWin windows. Prefer the desktop
+// file name (org.kde.dolphin), falling back to WM_CLASS-like properties.
+function appIdentity(info) {
+    if (!info) {
+        return "";
+    }
+    var candidates = [info.desktopFileName, info.resourceClass, info.resourceName];
+    for (var i = 0; i < candidates.length; i++) {
+        var candidate = candidates[i];
+        if (typeof candidate !== "string") {
+            continue;
+        }
+        var text = candidate.trim();
+        if (text && rememberedKeyValid(text)) {
+            return text;
+        }
+    }
+    return "";
+}
+
+function validRememberedSize(rect) {
+    if (!rect || typeof rect !== "object") {
+        return false;
+    }
+    var width = Number(rect.width);
+    var height = Number(rect.height);
+    return isFinite(width) && isFinite(height) && width >= 1 && height >= 1;
+}
+
+// Only a normal floating window has a user-meaningful remembered size.
+// Zoned/tiled geometry, maximized/fullscreen, suspended assignments,
+// minimized reservations and script-driven geometry writes are not captured.
+function isRememberableWindowState(state) {
+    if (!state) {
+        return false;
+    }
+    if (state.deleted || state.minimized) {
+        return false;
+    }
+    if (state.pid === -1) {
+        return false;
+    }
+    if (state.normalWindow === false) {
+        return false;
+    }
+    if (state.maximizeMode) {
+        return false;
+    }
+    if (state.fullScreen || state.tiled) {
+        return false;
+    }
+    if (state.zoned || state.suspended || state.reservedMinimized) {
+        return false;
+    }
+    return !state.busy;
+}
+
+function rememberedSizeFor(store, key) {
+    if (!store || typeof store !== "object" || !rememberedKeyValid(key)) {
+        return null;
+    }
+    if (!Object.prototype.hasOwnProperty.call(store, key)) {
+        return null;
+    }
+    var entry = store[key];
+    if (!validRememberedSize(entry)) {
+        return null;
+    }
+    return { width: Math.round(Number(entry.width)), height: Math.round(Number(entry.height)) };
+}
+
+// Pure update: returns the same store reference when nothing changes (invalid
+// state/geometry or identical size) so callers can skip persisting.
+function rememberWindowSize(store, key, rect, state) {
+    var current = (store && typeof store === "object") ? store : {};
+    if (!rememberedKeyValid(key) || !isRememberableWindowState(state)
+            || !validRememberedSize(rect)) {
+        return current;
+    }
+    var width = Math.round(Number(rect.width));
+    var height = Math.round(Number(rect.height));
+    var previous = Object.prototype.hasOwnProperty.call(current, key) ? current[key] : null;
+    if (validRememberedSize(previous)
+            && Math.round(Number(previous.width)) === width
+            && Math.round(Number(previous.height)) === height) {
+        return current;
+    }
+    var next = {};
+    for (var name in current) {
+        if (Object.prototype.hasOwnProperty.call(current, name)) {
+            next[name] = current[name];
+        }
+    }
+    next[key] = { width: width, height: height };
+    return next;
+}
+
+function serializeRememberedSizes(store) {
+    var source = (store && typeof store === "object") ? store : {};
+    var keys = [];
+    for (var name in source) {
+        if (Object.prototype.hasOwnProperty.call(source, name) && rememberedKeyValid(name)) {
+            keys.push(name);
+        }
+    }
+    keys.sort();
+    var out = {};
+    for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        if (validRememberedSize(source[key])) {
+            out[key] = {
+                width: Math.round(Number(source[key].width)),
+                height: Math.round(Number(source[key].height))
+            };
+        }
+    }
+    return JSON.stringify(out);
+}
+
+function parseRememberedSizes(text) {
+    var raw;
+    try {
+        raw = JSON.parse(String(text === undefined || text === null ? "" : text));
+    } catch (e) {
+        return {};
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return {};
+    }
+    var out = {};
+    for (var key in raw) {
+        if (!Object.prototype.hasOwnProperty.call(raw, key)) {
+            continue;
+        }
+        if (!rememberedKeyValid(key) || !validRememberedSize(raw[key])) {
+            continue;
+        }
+        out[key] = {
+            width: Math.round(Number(raw[key].width)),
+            height: Math.round(Number(raw[key].height))
+        };
+    }
+    return out;
+}
+
+// Size-only rewrite for a freshly opened window: keep its current top-left
+// (placement by KWin) and clamp the remembered size into the current work
+// area, respecting minFrame.
+function rememberedWindowRect(current, remembered, area, minFrame) {
+    if (!remembered || !area || !validRememberedSize(remembered)) {
+        return null;
+    }
+    var areaWidth = Number(area.width);
+    var areaHeight = Number(area.height);
+    if (!isFinite(area.width) || !isFinite(area.height) || areaWidth <= 0 || areaHeight <= 0) {
+        return null;
+    }
+    var mf = normalizeMinFrame(minFrame);
+    var width = Math.min(areaWidth, Math.max(mf.width, Math.round(Number(remembered.width))));
+    var height = Math.min(areaHeight, Math.max(mf.height, Math.round(Number(remembered.height))));
+    var x = (current && isFinite(Number(current.x)))
+        ? Math.round(Number(current.x))
+        : Math.round(Number(area.x) + (areaWidth - width) / 2);
+    var y = (current && isFinite(Number(current.y)))
+        ? Math.round(Number(current.y))
+        : Math.round(Number(area.y) + (areaHeight - height) / 2);
+    x = Math.max(Number(area.x), Math.min(x, Number(area.x) + areaWidth - width));
+    y = Math.max(Number(area.y), Math.min(y, Number(area.y) + areaHeight - height));
+    return { x: x, y: y, width: width, height: height };
+}
+
+// --------------------------------------------------------------------------
 // systemd unit escaping (section 9.3)
 // --------------------------------------------------------------------------
 

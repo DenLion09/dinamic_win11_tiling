@@ -142,6 +142,7 @@ PlasmaCore.Dialog {
     readonly property string bootstrapIniUrl: stateDirUrl + "/bootstrap.ini"
     readonly property string backupIniUrl: stateDirUrl + "/native-arrow-shortcuts.ini"
     readonly property string watcherIniUrl: stateDirUrl + "/watcher.ini"
+    readonly property string rememberedIniUrl: stateDirUrl + "/remembered-geometry.ini"
     readonly property string bootstrapUnitUrl: joinUrl(configBaseUrl, "systemd/user/" + scriptId + "-bootstrap.service")
 
     function nativeSlug(name) {
@@ -426,6 +427,14 @@ PlasmaCore.Dialog {
     // Per-window minFrameSize cache (SRS 6.8). Entries are invalidated on
     // window lifecycle/state changes and cleared at resize-session boundaries.
     property var minFrameCache: []
+
+    // Last valid floating size per application (SRS R5/R6/R7): persists the
+    // size so reopening a window after closing it snapped, maximized or
+    // fullscreen uses the last normal floating size instead of the slot's.
+    property var rememberedSizes: ({})
+    property var rememberedQueue: []
+    readonly property int rememberedApplyDelayTicks: 3
+    readonly property int rememberedApplyTimeoutTicks: 40
 
     // Post-snap / Snap Assist context.
     property var lastSnap: null
@@ -928,6 +937,138 @@ PlasmaCore.Dialog {
     }
 
     // ------------------------------------------------------------------
+    // Remembered floating size (R5/R6/R7, section 6.3)
+    // ------------------------------------------------------------------
+    function rememberedKeyFor(window) {
+        if (!window) return ""
+        try {
+            return Logic.appIdentity({
+                desktopFileName: window.desktopFileName,
+                resourceClass: window.resourceClass,
+                resourceName: window.resourceName
+            })
+        } catch (e) {
+            return ""
+        }
+    }
+
+    function windowGeometryState(window) {
+        var a = Logic.assignmentOf(assignments, window)
+        var tiled = false
+        try {
+            tiled = window.tile !== null && window.tile !== undefined
+        } catch (e) {
+            tiled = false
+        }
+        return {
+            normalWindow: !!window.normalWindow,
+            pid: window.pid,
+            deleted: !!window.deleted,
+            minimized: !!window.minimized,
+            maximizeMode: Number(window.maximizeMode) || 0,
+            fullScreen: !!window.fullScreen,
+            tiled: tiled,
+            zoned: !!a,
+            suspended: !!(a && a.suspended),
+            reservedMinimized: !!(a && a.reservedMinimized),
+            busy: hasPending(window) || resizeActive
+        }
+    }
+
+    function rememberFloatingSize(window, rect) {
+        if (!window || window.deleted) return false
+        var key = rememberedKeyFor(window)
+        if (!key) return false
+        var source = rect || window.frameGeometry
+        var next = Logic.rememberWindowSize(rememberedSizes, key, plainRect(source),
+            windowGeometryState(window))
+        if (next === rememberedSizes) return false
+        rememberedSizes = next
+        rememberedState.setValue("sizes", Logic.serializeRememberedSizes(rememberedSizes))
+        rememberedState.sync()
+        var saved = Logic.rememberedSizeFor(rememberedSizes, key)
+        if (saved) log("remembered floating size " + key + ": " + saved.width + "x" + saved.height)
+        return true
+    }
+
+    function enqueueRememberedWindow(window) {
+        if (!window || window.deleted || !window.normalWindow || window.pid === -1) return
+        for (var i = 0; i < rememberedQueue.length; i++) {
+            if (rememberedQueue[i].window === window) return
+        }
+        rememberedQueue = rememberedQueue.concat([{ window: window, ticks: 0 }])
+    }
+
+    function forgetQueuedWindow(window) {
+        if (rememberedQueue.length === 0) return
+        var keep = rememberedQueue.filter(function (item) { return item.window !== window })
+        if (keep.length !== rememberedQueue.length) rememberedQueue = keep
+    }
+
+    function processRememberedQueue() {
+        if (rememberedQueue.length === 0) return
+        var keep = []
+        for (var i = 0; i < rememberedQueue.length; i++) {
+            var item = rememberedQueue[i]
+            var w = item.window
+            if (!w || w.deleted || !w.normalWindow || w.pid === -1) continue
+            // Already snapped, suspended, maximized, fullscreen, native tiled
+            // or minimized: never write or capture a remembered size here.
+            if (Logic.assignmentOf(assignments, w) || w.minimized || w.maximizeMode
+                    || w.fullScreen) continue
+            var tiled = false
+            try {
+                tiled = w.tile !== null && w.tile !== undefined
+            } catch (e) {
+                tiled = false
+            }
+            if (tiled) continue
+            item.ticks += 1
+            if (item.ticks < rememberedApplyDelayTicks) {
+                keep.push(item)
+                continue
+            }
+            var key = rememberedKeyFor(w)
+            if (!key) continue
+            var screen = w.output || Workspace.screens[0]
+            var area = areaForScreen(screen)
+            if (!area || !w.resizeable) {
+                if (item.ticks < rememberedApplyTimeoutTicks) keep.push(item)
+                continue
+            }
+            var current = null
+            try {
+                current = plainRect(w.frameGeometry)
+            } catch (e) {
+                current = null
+            }
+            if (!current || current.width <= 0 || current.height <= 0) {
+                if (item.ticks < rememberedApplyTimeoutTicks) keep.push(item)
+                continue
+            }
+            var remembered = Logic.rememberedSizeFor(rememberedSizes, key)
+            if (!remembered) {
+                if (!rememberFloatingSize(w, current)
+                        && item.ticks < rememberedApplyTimeoutTicks) {
+                    keep.push(item)
+                }
+                continue
+            }
+            var target = Logic.rememberedWindowRect(current, remembered, area, minFrameSize(w))
+            if (!target) continue
+            var geometryChanged = !Logic.rectsNearlyEqual(current, target, 1)
+            // Always run the R13 passes, even when the size already matches,
+            // so a delayed restore by the application cannot win the race.
+            writeSnapGeometry(w, target, 3, false)
+            if (geometryChanged) {
+                log("applied remembered floating size " + key + ": "
+                    + target.width + "x" + target.height)
+            }
+        }
+        rememberedQueue = keep
+    }
+
+    // ------------------------------------------------------------------
     // Window connections and lifecycle
     // ------------------------------------------------------------------
     function connectWindow(window) {
@@ -985,7 +1126,10 @@ PlasmaCore.Dialog {
     function onWindowMinimizedChanged(w) {
         invalidateHoverPoll()
         var a = Logic.assignmentOf(assignments, w)
-        if (!a) return
+        if (!a) {
+            if (!w.minimized) enqueueRememberedWindow(w)
+            return
+        }
         if (w.minimized) {
             if (!a.reservedMinimized) {
                 a.reservedMinimized = true
@@ -1009,7 +1153,12 @@ PlasmaCore.Dialog {
     function onWindowSuspendedChanged(w, suspended) {
         invalidateHoverPoll()
         var a = Logic.assignmentOf(assignments, w)
-        if (!a) return
+        if (!a) {
+            // Floating windows leaving MAXIMIZED/FULLSCREEN return to their
+            // normal geometry: remember/capture it (never the suspended one).
+            if (!suspended) enqueueRememberedWindow(w)
+            return
+        }
         if (suspended) {
             if (!a.suspended) {
                 a.suspended = true
@@ -1465,10 +1614,16 @@ PlasmaCore.Dialog {
                 prev.suspended = false
                 assignments = assignments.slice()
             } else {
+                var newRestoreRect = captureRestoreRect(w, wa)
+                // Capture the floating size before the assignment/write makes
+                // the window ZONED; MAXIMIZED/FULLSCREEN states are rejected
+                // by Logic.isRememberableWindowState (they keep their previous
+                // remembered size and never store the slot/restore fallback).
+                rememberFloatingSize(w, newRestoreRect)
                 assignments = assignments.concat([{
                     window: w, slot: m.slot, rect: targetRect, resized: !!m.rect,
                     screenName: ws.name, desktopId: desktopIdForWindow(w), area: wa,
-                    restoreRect: captureRestoreRect(w, wa),
+                    restoreRect: newRestoreRect,
                     originLayout: layoutIndex, originZone: zoneId,
                     reservedMinimized: false, suspended: false, lastSlot: null
                 }])
@@ -1664,6 +1819,7 @@ PlasmaCore.Dialog {
     function onWindowRemoved(window) {
         invalidateHoverPoll()
         invalidateMinFrameCache(window)
+        forgetQueuedWindow(window)
         if (resizeActive) cancelResizeSession(window)
         cancelPending(window)
         disconnectWindow(window)
@@ -2248,6 +2404,9 @@ PlasmaCore.Dialog {
             } else if (resizeSession && resizeSession.window === payload.window) {
                 finishResizeSession()
             }
+            // A user move/resize that left the window floating updates its
+            // remembered size; zoned/suspended states are ignored by Logic.
+            rememberFloatingSize(payload.window)
             break
         case "settleElapsed":
             onSettle()
@@ -2285,6 +2444,7 @@ PlasmaCore.Dialog {
             break
         case "windowAdded":
             connectWindow(payload.window)
+            enqueueRememberedWindow(payload.window)
             break
         case "windowRemoved":
             onWindowRemoved(payload.window)
@@ -2309,6 +2469,8 @@ PlasmaCore.Dialog {
     // Startup
     // ------------------------------------------------------------------
     Component.onCompleted: {
+        rememberedState.sync()
+        rememberedSizes = Logic.parseRememberedSizes(rememberedState.value("sizes", "{}"))
         var order = Workspace.stackingOrder
         for (var i = 0; i < order.length; i++) {
             connectWindow(order[i])
@@ -2336,6 +2498,7 @@ PlasmaCore.Dialog {
         pendingWrites = []
         geometryAnimations = []
         minFrameCache = []
+        rememberedQueue = []
     }
 
     // ------------------------------------------------------------------
@@ -2656,6 +2819,11 @@ PlasmaCore.Dialog {
             category: "watcher"
         }
         Settings {
+            id: rememberedState
+            location: root.rememberedIniUrl
+            category: "remembered-size"
+        }
+        Settings {
             id: kdeAnimationSettings
             location: root.kwinrcUrl
             category: "KDE"
@@ -2911,6 +3079,14 @@ PlasmaCore.Dialog {
             repeat: true
             running: root.pendingWrites.length > 0
             onTriggered: root.reassertTick()
+        }
+
+        Timer {
+            id: rememberedOpenTimer
+            interval: 50
+            repeat: true
+            running: root.rememberedQueue.length > 0
+            onTriggered: root.processRememberedQueue()
         }
     }
 }

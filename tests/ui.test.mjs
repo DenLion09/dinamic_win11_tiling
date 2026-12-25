@@ -93,6 +93,112 @@ test("mouse resize/drag geometry writes bypass animation", () => {
     assert.match(finishResize[0], /writeSnapGeometry\(win, target, 2, false\)/);
 });
 
+test("remembered floating size persists per app and only captures floating windows", () => {
+    // Issue #25: KWin itself does not persist geometry across close/reopen;
+    // apps save their own size on close and scripts have no pre-close hook.
+    // The script keeps its own last valid floating size per app in state.
+    assert.match(mainQml,
+        /rememberedIniUrl:\s*stateDirUrl\s*\+\s*"\/remembered-geometry\.ini"/);
+    assert.match(mainQml,
+        /Settings\s*\{\s*id:\s*rememberedState\s*location:\s*root\.rememberedIniUrl\s*category:\s*"remembered-size"/);
+    const completed = mainQml.match(/Component\.onCompleted:\s*\{[\s\S]*?\n    \}/);
+    assert.ok(completed, "Component.onCompleted must exist");
+    assert.match(completed[0], /rememberedState\.sync\(\)/);
+    assert.match(completed[0], /Logic\.parseRememberedSizes\(rememberedState\.value\("sizes",\s*"\{\}"\)\)/);
+    assert.match(mainQml,
+        /property var rememberedSizes:\s*\(\{\}\)/);
+    assert.match(mainQml,
+        /property var rememberedQueue:\s*\[\]/);
+    const destroy = mainQml.match(/Component\.onDestruction:\s*\{[\s\S]*?\n    \}/);
+    assert.ok(destroy, "Component.onDestruction must exist");
+    assert.match(destroy[0], /rememberedQueue\s*=\s*\[\]/);
+
+    const keyFor = mainQml.match(/function rememberedKeyFor\(window\)[\s\S]*?\n    \}/);
+    assert.ok(keyFor, "rememberedKeyFor must exist");
+    assert.match(keyFor[0], /Logic\.appIdentity\(/);
+    assert.match(keyFor[0], /desktopFileName:\s*window\.desktopFileName/);
+    assert.match(keyFor[0], /resourceClass:\s*window\.resourceClass/);
+    assert.match(keyFor[0], /resourceName:\s*window\.resourceName/);
+
+    const state = mainQml.match(/function windowGeometryState\(window\)[\s\S]*?\n    \}/);
+    assert.ok(state, "windowGeometryState must exist");
+    for (const field of [
+        "normalWindow", "pid", "deleted", "minimized", "maximizeMode",
+        "fullScreen", "tiled", "zoned", "suspended", "reservedMinimized", "busy"
+    ]) {
+        assert.match(state[0], new RegExp(`${field}:`), `state must expose ${field}`);
+    }
+    assert.match(state[0], /window\.tile !== null && window\.tile !== undefined/);
+    assert.match(state[0], /hasPending\(window\)\s*\|\|\s*resizeActive/);
+    assert.match(state[0], /zoned:\s*!!a/);
+    assert.match(state[0], /suspended:\s*!!\(a && a\.suspended\)/);
+    assert.match(state[0], /reservedMinimized:\s*!!\(a && a\.reservedMinimized\)/);
+
+    const remember = mainQml.match(/function rememberFloatingSize\(window, rect\)[\s\S]*?\n    \}/);
+    assert.ok(remember, "rememberFloatingSize must exist");
+    assert.match(remember[0],
+        /Logic\.rememberWindowSize\(rememberedSizes, key, plainRect\(source\),\s*windowGeometryState\(window\)\)/);
+    assert.match(remember[0], /if \(next === rememberedSizes\) return false/);
+    assert.match(remember[0], /rememberedSizes = next/);
+    assert.match(remember[0],
+        /rememberedState\.setValue\("sizes",\s*Logic\.serializeRememberedSizes\(rememberedSizes\)\)/);
+    assert.match(remember[0], /rememberedState\.sync\(\)/);
+
+    // User moves/resizes capture only when they leave the window floating;
+    // zoned/suspended/maximized/fullscreen/minimized states are filtered in
+    // Logic.isRememberableWindowState.
+    assert.match(mainQml,
+        /case "moveFinished":[\s\S]*?rememberFloatingSize\(payload\.window\)[\s\S]*?break/);
+    // New windows are queued after windowAdded; the queue never touches
+    // snapped/maximized/fullscreen/native-tiled/minimized windows.
+    assert.match(mainQml,
+        /case "windowAdded":\s*connectWindow\(payload\.window\)\s*enqueueRememberedWindow\(payload\.window\)/);
+    const queue = mainQml.match(/function processRememberedQueue\(\)[\s\S]*?\n    \}/);
+    assert.ok(queue, "processRememberedQueue must exist");
+    assert.match(queue[0], /Logic\.assignmentOf\(assignments, w\)/);
+    assert.match(queue[0], /w\.minimized \|\| w\.maximizeMode/);
+    assert.match(queue[0], /w\.fullScreen/);
+    assert.match(queue[0], /w\.tile !== null && w\.tile !== undefined/);
+    assert.match(queue[0], /Logic\.rememberedSizeFor\(rememberedSizes, key\)/);
+    assert.match(queue[0], /Logic\.rememberedWindowRect\(current, remembered, area, minFrameSize\(w\)\)/);
+    assert.match(queue[0], /writeSnapGeometry\(w, target, 3, false\)/);
+    assert.match(mainQml,
+        /Timer\s*\{\s*id:\s*rememberedOpenTimer[\s\S]*?interval:\s*50\b[\s\S]*?running:\s*root\.rememberedQueue\.length > 0[\s\S]*?root\.processRememberedQueue\(\)/);
+    // Closing a window drops its pending queue entry.
+    const removed = mainQml.match(/function onWindowRemoved\(window\)[\s\S]*?\n    \}/);
+    assert.ok(removed, "onWindowRemoved must exist");
+    assert.match(removed[0], /forgetQueuedWindow\(window\)/);
+    // Leaving suspension/minimization as a floating window is reevaluated.
+    const suspended = mainQml.match(/function onWindowSuspendedChanged\(w, suspended\)[\s\S]*?\n    \}/);
+    assert.ok(suspended, "onWindowSuspendedChanged must exist");
+    assert.match(suspended[0], /if \(!a\)\s*\{[\s\S]*?if \(!suspended\) enqueueRememberedWindow\(w\)[\s\S]*?return/);
+    const minimized = mainQml.match(/function onWindowMinimizedChanged\(w\)[\s\S]*?\n    \}/);
+    assert.ok(minimized, "onWindowMinimizedChanged must exist");
+    assert.match(minimized[0], /if \(!a\)\s*\{[\s\S]*?if \(!w\.minimized\) enqueueRememberedWindow\(w\)[\s\S]*?return/);
+
+    // Snapping from a real floating window remembers restoreRect before the
+    // ZONED assignment/write; restoreRect itself keeps its R5/R6 semantics.
+    const snap = mainQml.match(/function applySnap\(window, layoutIndex, zoneId, opts\)[\s\S]*?\n    \}/);
+    assert.ok(snap, "applySnap must exist");
+    assert.match(snap[0], /var newRestoreRect = captureRestoreRect\(w, wa\)/);
+    assert.match(snap[0],
+        /rememberFloatingSize\(w, newRestoreRect\)[\s\S]*?assignments = assignments\.concat\(\[\{[\s\S]*?restoreRect: newRestoreRect/);
+    assert.match(mainQml, /restoreRect:\s*newRestoreRect/);
+    const unsnap = mainQml.match(/function unsnap\(window\)[\s\S]*?\n    \}/);
+    assert.ok(unsnap, "unsnap must exist");
+    assert.match(unsnap[0], /a\.restoreRect/);
+    assert.match(unsnap[0], /writeSnapGeometry\(window, target, 2\)/);
+
+    // Animations and R13 reassertion write slot geometry; they must never
+    // capture it as a remembered floating size.
+    for (const fn of ["writeSnapGeometry", "writeResizeGeometry", "geometryAnimationTick", "completeAllAnimations", "reassertTick"]) {
+        const body = mainQml.match(new RegExp(`function ${fn}\\([^)]*\\)[\\s\\S]*?\\n    \\}`));
+        assert.ok(body, `${fn} must exist`);
+        assert.doesNotMatch(body[0], /rememberFloatingSize|rememberedState|rememberWindowSize/,
+            `${fn} must not capture remembered size`);
+    }
+});
+
 test("packaged install bootstraps native takeover and watcher from QML", () => {
     // Issue #12: a KDE Store package cannot run scripts/install.sh. On the
     // first load main.qml frees the native arrow shortcuts through

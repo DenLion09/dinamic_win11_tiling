@@ -33,6 +33,12 @@
             <label>Mostrar el menú de huecos (Snap Assist) tras acoplar</label>
             <default>true</default>
         </entry>
+        <entry name="assistZonePadding" type="Int">
+            <label>Margen interno de las formas que señalan huecos vacíos (px)</label>
+            <default>6</default>
+            <min>0</min>
+            <max>24</max>
+        </entry>
         <entry name="finderOnAlone" type="Bool">
             <label>Abrir KRunner al acoplar si es la única ventana abierta</label>
             <default>true</default>

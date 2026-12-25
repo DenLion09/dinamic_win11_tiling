@@ -273,3 +273,39 @@ test("animations are cancelled/retargeted and completed on environment changes",
     assert.ok(destroyed, "Component.onDestruction must exist");
     assert.match(destroyed[0], /geometryAnimations = \[\]/);
 });
+
+test("Snap Assist empty-zone shapes use a configurable visual inset", () => {
+    assert.match(mainXml,
+        /<entry name="assistZonePadding" type="Int">[\s\S]*?<default>6<\/default>[\s\S]*?<min>0<\/min>[\s\S]*?<max>24<\/max>/);
+    assert.match(configUi,
+        /name="kcfg_assistZonePadding"[\s\S]*?<property name="minimum"><number>0<\/number><\/property>[\s\S]*?<property name="maximum"><number>24<\/number><\/property>[\s\S]*?<property name="value"><number>6<\/number><\/property>/);
+    assert.match(mainQml,
+        /readonly property int assistZonePadding:\s*Logic\.clampNumber\(readSetting\("assistZonePadding",\s*6\),\s*6,\s*0,\s*24\)/);
+
+    const zones = mainQml.match(/model:\s*root\.assistZones[\s\S]*?\/\/ Snap Assist cards/);
+    assert.ok(zones, "assist zone Instantiator must exist");
+    assert.match(zones[0],
+        /readonly property var shapeRect:\s*Logic\.insetRect\(modelData\.rect,\s*root\.assistZonePadding\)/);
+    assert.match(zones[0], /\bx:\s*shapeRect\.x\b/);
+    assert.match(zones[0], /\by:\s*shapeRect\.y\b/);
+    assert.match(zones[0], /width:\s*Math\.max\(1,\s*shapeRect\.width\)/);
+    assert.match(zones[0], /height:\s*Math\.max\(1,\s*shapeRect\.height\)/);
+    assert.doesNotMatch(zones[0], /\b(?:x|y):\s*modelData\.rect\.[xy]\b/);
+    assert.doesNotMatch(zones[0],
+        /(?:width|height):\s*Math\.max\(1,\s*modelData\.rect\.(?:width|height)\)/);
+    // The shape window and its clickable area both shrink to the inset rect.
+    assert.equal((zones[0].match(/anchors\.fill:\s*parent/g) || []).length, 2);
+
+    // Cards stay anchored to the exact first empty zone, unaffected by padding.
+    const cards = mainQml.match(/id:\s*assistCardsWindow[\s\S]*?visible:\s*root\.assistOpen/);
+    assert.ok(cards, "assistCardsWindow must exist");
+    assert.match(cards[0], /root\.assistZones\[0\]\.rect/);
+    assert.doesNotMatch(cards[0], /assistZonePadding|insetRect|shapeRect/);
+
+    // Planning, occupancy and snapping keep using snapGap and exact slot rects.
+    assert.match(mainQml,
+        /Logic\.emptyZones\(ctx\.layout, area, snapGap,\s*nonMinimizedRects\(ctx\.screen, ctx\.desktop\)\)/);
+    assert.match(mainQml,
+        /Logic\.planSnap\(assignments, window, slot, mf, area, snapGap, scope\)/);
+    assert.doesNotMatch(mainQml, /Logic\.emptyZones\([^)]*assistZonePadding/);
+});

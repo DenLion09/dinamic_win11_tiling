@@ -161,7 +161,10 @@ Cuando acoplas una ventana por primera vez a una zona, tras un breve instante:
   buscador de Plasma (KRunner) para lanzar la siguiente aplicación.
 - Si hay **más ventanas abiertas**, se muestran las zonas vacías del diseño y,
   si hay candidatas, tarjetas con hasta seis ventanas para colocarlas en el
-  siguiente hueco. Haz clic en una tarjeta o pulsa su número.
+  siguiente hueco. Haz clic en una tarjeta o pulsa su número. Las formas de los
+  huecos vacíos se dibujan con un margen interno (`assistZonePadding`, 6 px por
+  defecto, 0–24) para separarlas de los bordes; es solo visual y no cambia
+  dónde se acoplan las ventanas.
 - El asistente se cierra con `Esc`, al hacer clic en una zona, al cambiar de
   ventana o de escritorio.
 
@@ -181,6 +184,7 @@ ajustes del script en KDE (`kcm_kwin4_genericscripted`). Valores y rangos:
 | `dragTopEnabled` | `true` | booleano | Activar el selector al arrastrar a la banda superior |
 | `activationDistance` | `150` | 80–400 px | Altura de la banda superior que activa el despliegue |
 | `snapAssist` | `true` | booleano | Mostrar el menú de huecos tras acoplar |
+| `assistZonePadding` | `6` | 0–24 px | Margen interno visual de las formas que señalan huecos vacíos |
 | `finderOnAlone` | `true` | booleano | Abrir KRunner al acoplar si es la única ventana abierta |
 | `pickerColumns` | `4` | 1–7 | Número de columnas del selector |
 | `resizeStep` | `5` | 1–50 % | Paso de redimensionado con teclado |

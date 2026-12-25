@@ -10,7 +10,7 @@ const source = fs
 
 const exported = [
     "LAYOUTS", "layoutAt", "layoutIndexOf", "zoneOf", "zoneIndexOf",
-    "zoneRect", "zoneRectIn", "overlapArea", "pointInRect", "rectsNearlyEqual",
+    "zoneRect", "zoneRectIn", "insetRect", "overlapArea", "pointInRect", "rectsNearlyEqual",
     "SLOTS", "slotKey", "sameSlot", "slotAt", "slotOf", "slotRect",
     "slotsOverlap", "slotContains", "slotArea",
     "cardGrid", "cardOrigin", "bandSpan", "unfitZones", "cycleZone",
@@ -147,6 +147,20 @@ test("zones stay pixel aligned and cover the whole work area on odd sizes", () =
 test("zoneRectIn keeps zone fractions relative to the card", () => {
     const z = Logic.zoneOf(Logic.layoutIndexOf("focus"), "center");
     assert.deepEqual(Logic.zoneRectIn(10, 20, 100, 60, z), { x: 35, y: 20, width: 50, height: 60 });
+});
+
+test("insetRect applies uniform visual padding and clamps tiny rects", () => {
+    const r = { x: 10, y: 20, width: 100, height: 60 };
+    assert.deepEqual(Logic.insetRect(r, 6), { x: 16, y: 26, width: 88, height: 48 });
+    assert.deepEqual(Logic.insetRect(r, 0), r);
+    assert.deepEqual(Logic.insetRect(r, -4), r);
+    assert.deepEqual(Logic.insetRect(r, "nope"), r);
+    assert.deepEqual(r, { x: 10, y: 20, width: 100, height: 60 });
+    // Tiny rects keep a 1 px shape centred inside the original rect.
+    assert.deepEqual(Logic.insetRect({ x: 10, y: 20, width: 5, height: 3 }, 6),
+        { x: 12, y: 21, width: 1, height: 1 });
+    assert.deepEqual(Logic.insetRect({ x: 5, y: 5, width: 1, height: 1 }, 6),
+        { x: 5, y: 5, width: 1, height: 1 });
 });
 
 test("pointInRect, overlapArea and rectsNearlyEqual", () => {
